@@ -34,7 +34,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy -p acs-core -p acs --all-targets -- -D warnings
       - run: cargo test -p acs-core -p acs --locked
-      - if: runner.os != 'Linux'
+      - if: runner.os == 'Windows'
         run: cargo build -p acs --release --locked
       - name: Build standalone Linux CLI
         if: runner.os == 'Linux'
@@ -50,8 +50,18 @@ jobs:
         run: npm test
       - if: runner.os == 'Windows'
         run: npm run tauri -- build --bundles nsis
-      - if: runner.os == 'macOS'
-        run: npm run tauri -- build --bundles app
+      - name: Build macOS universal GUI and CLI
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          npm run tauri -- build --bundles app --target universal-apple-darwin
+          cargo build -p acs --release --locked --target aarch64-apple-darwin
+          cargo build -p acs --release --locked --target x86_64-apple-darwin
+          mkdir -p target/universal-apple-darwin/release
+          lipo -create target/aarch64-apple-darwin/release/acs target/x86_64-apple-darwin/release/acs -output target/universal-apple-darwin/release/acs
+          codesign --force --sign - target/aarch64-apple-darwin/release/acs
+          codesign --force --sign - target/x86_64-apple-darwin/release/acs
+          codesign --force --sign - target/universal-apple-darwin/release/acs
       - name: Package Windows
         if: runner.os == 'Windows'
         shell: pwsh
@@ -80,9 +90,20 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           mkdir -p release
-          ditto -c -k --sequesterRsrc --keepParent 'target/release/bundle/macos/acs.app' "release/acs-$VERSION-macos-$(uname -m).zip"
-          tar -czf "release/acs-cli-$VERSION-macos-$(uname -m).tar.gz" -C target/release acs
-          cp target/release/acs "release/acs-cli-macos-$(uname -m)"
+          for binary in 'target/universal-apple-darwin/release/bundle/macos/acs.app/Contents/MacOS/acs-gui' target/universal-apple-darwin/release/acs; do
+            archs=" $(lipo -archs "$binary") "
+            [[ "$archs" == *" arm64 "* && "$archs" == *" x86_64 "* ]] || exit 1
+          done
+          [[ "$(lipo -archs target/aarch64-apple-darwin/release/acs)" == "arm64" ]] || exit 1
+          [[ "$(lipo -archs target/x86_64-apple-darwin/release/acs)" == "x86_64" ]] || exit 1
+          codesign --verify --deep --strict 'target/universal-apple-darwin/release/bundle/macos/acs.app'
+          codesign --verify --strict target/universal-apple-darwin/release/acs
+          codesign --verify --strict target/aarch64-apple-darwin/release/acs
+          codesign --verify --strict target/x86_64-apple-darwin/release/acs
+          ditto -c -k --sequesterRsrc --keepParent 'target/universal-apple-darwin/release/bundle/macos/acs.app' "release/acs-$VERSION-macos-universal.zip"
+          tar -czf "release/acs-cli-$VERSION-macos-universal.tar.gz" -C target/universal-apple-darwin/release acs
+          cp target/aarch64-apple-darwin/release/acs release/acs-cli-macos-arm64
+          cp target/x86_64-apple-darwin/release/acs release/acs-cli-macos-x86_64
           (cd release; for asset in acs-cli-*; do shasum -a 256 "$asset" > "$asset.sha256"; done)
       - uses: actions/upload-artifact@v4
         with:
