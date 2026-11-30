@@ -6,7 +6,7 @@
 
 | 文件 | 归属 | 用途 |
 | --- | --- | --- |
-| `~/.acs/profiles.json` | 本程序 | 两个客户端的账号、API 配置、提供者快照与代理偏好 |
+| `~/.acs/profiles.json` | 本程序 | Codex / Claude 的账号、API 配置、提供者快照与代理偏好，以及 Antigravity 的启动代理 |
 | `~/.acs/window.json` | 本程序 | 桌面窗口的尺寸、位置与最大化状态，仅本机有效 |
 | `~/.acs/logs/acs.log` | 本程序 | 操作失败诊断 |
 | `~/.acs/backups_state/provider-sync` | 本程序 | 历史修复前的 rollout 与 SQLite 一致性备份 |
@@ -38,26 +38,28 @@ Claude 桌面版不读取 `settings.json` 的 `ANTHROPIC_*`，自定义 API 通�
 
 Codex 桌面版在自定义 API 模式直连时阻断 Electron 外壳的 OpenAI 云端域名，避免请求长时间卡住；该配置设置了代理时改为通过代理访问，不再阻断。
 
+Antigravity 作为与 Codex、Claude 并列的第三个客户端，当前提供独立 HTTP 代理设置与桌面版启动两项能力，不提供官方账号、自定义 API、历史修复或下载入口。代理非空时，启动时同时注入 `--proxy-server` 与 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`（覆盖 `localhost,127.0.0.1,::1`）及 `NODE_USE_ENV_PROXY=1`；代理留空时两者都不注入。acs 不借用 Codex 或 Claude 的代理，也不修改系统代理、用户环境变量或 Antigravity 自身文件。若 Antigravity 已在运行，点击“启动”不会停止它，而是提示先完全退出（含托盘或后台进程）再启动。
+
 窗口尺寸、位置和最大化状态在退出时记住，下次打开按记住的几何还原；记住的位置不在任何显示器上时改由系统摆放。最大化或最小化期间的尺寸不覆盖手动调整过的还原尺寸。
 
 保存或启动遇到外部变化时保留草稿。“重新读取”可读取最新配置，存在草稿时先确认放弃。修复历史期间应关闭正在写入历史的 Codex 客户端。
 
 ## CLI
 
-修改命令会保存，但不自动启动；只有全屏界面的 `s` 或 `run` 会启动客户端。`--agent` 是全局参数，`ls` 用它过滤，TUI 用它选择初始客户端，`run` 和 `proxy` 用它选客户端（默认 Codex）。
+修改命令会保存，但不自动启动；只有全屏界面的 `s` 或 `run` 会启动客户端。`--agent` 是全局参数（可选 `codex`、`claude`、`antigravity`），`ls` 用它过滤，TUI 用它选择初始客户端，`run` 和 `proxy` 用它选客户端（默认 Codex）。对 Antigravity 执行不支持的配置、登录、修复或迁移命令会明确报错；`env` 与 `agent` 子命令仍只接受 Codex 和 Claude。
 
 ### 全屏 TUI
 
-stdin 和 stdout 都是终端时，直接运行 `acs` 进入备用屏幕的全屏 TUI；任一被管道或重定向时，无参仍输出 `ls`。顶栏显示版本及 Codex、Claude 各自当前模式与配置名；左栏按官方账号 / 自定义 API 分组，`*` 标记活动配置，`>` 和高亮标记仅供查看的选择。右栏即时显示全部字段、登录状态、代理与核心校验提示；`PgUp/PgDn` 可查看完整长值与 custom 快照。低于 80 列时列表与详情上下排列，表单占满正文，不横向折行列表。窗口尺寸变化即时重排。`NO_COLOR` 禁用颜色，文本标记与反显仍能区分状态。
+stdin 和 stdout 都是终端时，直接运行 `acs` 进入备用屏幕的全屏 TUI；任一被管道或重定向时，无参仍输出 `ls`。顶栏显示版本及 Codex、Claude、Antigravity 各自当前状态摘要；Codex / Claude 左栏按官方账号 / 自定义 API 分组，`*` 标记活动配置，`>` 和高亮标记仅供查看的选择，右栏即时显示全部字段、登录状态、代理与核心校验提示；Antigravity 展示独立代理配置、启动注入说明与运行提示。低于 80 列时列表与详情上下排列，表单占满正文，不横向折行列表。窗口尺寸变化即时重排。`NO_COLOR` 禁用颜色，文本标记与反显仍能区分状态。
 
 | 按键 | 操作 |
 | --- | --- |
 | ↑↓ / j k | 移动高亮配置，不落盘 |
-| ←→ / Tab / Shift+Tab | 在 Codex、Claude 和环境页之间切换 |
+| ←→ / Tab / Shift+Tab | 在 Codex、Claude、Antigravity 和环境页之间切换 |
 | v / F3 | 进入环境页并刷新 |
-| Enter | 设为当前并立即保存，不启动 |
-| e / n / c / r | 编辑 / 新增 / 复制 / 改名 |
-| d / l / s / p | 删除 / Codex 官方登录 / 显式启动 / 官方代理 |
+| Enter | 设为当前并立即保存（Antigravity 为编辑代理），不启动 |
+| e / n / c / r | 编辑 / 新增 / 复制 / 改名（Antigravity 仅 `e` 编辑代理） |
+| d / l / s / p | 删除 / Codex 官方登录 / 显式启动 / 客户端代理（官方 / Antigravity） |
 | / / ? / R | 过滤 / 帮助 / 重新读取 |
 | h | 确认后备份并修复 Codex 历史，显示真实进度 |
 | q / Esc / Ctrl+C | 退出并恢复终端；表单中 Esc 取消编辑 |
@@ -120,20 +122,24 @@ acs rm example-api
 ```sh
 acs proxy http://127.0.0.1:7890
 acs proxy --agent claude http://127.0.0.1:7890
+acs proxy --agent antigravity http://127.0.0.1:7890
+acs proxy --agent antigravity ""
 acs proxy ""
 ```
 
-`proxy` 只管理官方账号共用的代理，不带地址时显示当前值；自定义 API 的代理用 `add`/`edit` 的 `--proxy` 设置，空字符串表示直连。地址必须是 `http://主机:端口`，不含账号密码、路径或查询参数。
+`proxy` 管理客户端级代理（Codex / Claude 的官方账号共用代理，或 Antigravity 的桌面启动代理），不带地址时显示当前值；自定义 API 的代理用 `add`/`edit` 的 `--proxy` 设置，空字符串表示直连。地址必须是 `http://主机:端口`，不含账号密码、路径或查询参数。
 
 ```sh
 acs run
 acs run --desktop
 acs run --agent claude --desktop
+acs run --agent antigravity
+acs run --agent antigravity --dry-run
 acs run --dry-run
 acs run --executable /path/to/codex -- --help
 ```
 
-`run --dry-run` 只输出计划，不启动。Linux CLI 不添加 Electron 域名参数；`run --desktop` 只在 GUI 平台有意义。
+`run --dry-run` 只输出计划，不启动。Linux CLI 不添加 Electron 域名参数；`run --desktop` 只在 GUI 平台有意义。Antigravity 仅支持桌面版启动，`acs run --agent antigravity` 与追加 `--desktop` 均按桌面启动计划执行；启动前检测进程是否已在运行，已在运行时阻止启动。
 
 完整编辑支持导出和应用：
 
@@ -169,4 +175,4 @@ acs import-custom /private/example-custom.json
 
 Windows 便携 ZIP 只包含 `acs-gui.exe`，需要 WebView2；NSIS 安装包可处理缺失运行时。CLI 为独立的 `acs.exe`。macOS 使用 `.app` 压缩包，未配置 Apple 发布证书时未经 Developer ID 签名和公证，构建成功不代表无提示分发。
 
-Windows 自动发现当前用户最高版本 `OpenAI.Codex` 包；Claude 查找 `Claude` MSIX 包，其次是旧安装器的 `%LOCALAPPDATA%\AnthropicClaude\claude.exe`。macOS 在 `/Applications` 和用户 Applications 目录查找 `Codex.app` 或 `Claude.app`。客户端缺失或启动失败时留在设置页；Codex 的安装入口在 Windows 打开 Microsoft Store，Claude 打开对应平台的官方安装包下载地址，“检查更新”打开 claude.com/download。macOS“检查更新”是下载入口，不声称执行了更新检查。
+Windows 自动发现当前用户最高版本 `OpenAI.Codex` 包；Claude 查找 `Claude` MSIX 包，其次是旧安装器的 `%LOCALAPPDATA%\AnthropicClaude\claude.exe`；Antigravity 查找 `%LOCALAPPDATA%\Programs\antigravity\Antigravity.exe`（其次 `%ProgramFiles%\Antigravity\Antigravity.exe`）。macOS 在 `/Applications` 和用户 Applications 目录查找 `Codex.app`、`Claude.app` 或 `Antigravity.app`。Linux 不自动查找 Antigravity 桌面客户端，需要时可用 `--executable` 指定路径。客户端缺失或启动失败时留在设置页；Codex 的安装入口在 Windows 打开 Microsoft Store，Claude 打开对应平台的官方安装包下载地址，“检查更新”打开 claude.com/download，Antigravity 不提供安装或更新入口。macOS“检查更新”是下载入口，不声称执行了更新检查。

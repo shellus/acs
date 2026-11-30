@@ -1,6 +1,6 @@
 # acs
 
-管理 Codex 与 Claude 的官方账号、自定义 API、独立代理和 Agent 环境。采用 Rust 共享核心、Tauri 桌面界面和独立命令行入口。AGS 的环境管理能力已并入 acs，AGS 退役；环境数据继续保存在独立私有 Git 仓库。
+管理 Codex、Claude 的官方账号、自定义 API、独立代理和 Agent 环境，以及 Antigravity 桌面版的独立代理与启动。采用 Rust 共享核心、Tauri 桌面界面和独立命令行入口。AGS 的环境管理能力已并入 acs，AGS 退役；环境数据继续保存在独立私有 Git 仓库。
 
 [下载发布版本](https://github.com/shellus/acs/releases/latest) · [账号与 CLI](docs/features/usage.md) · [Agent 环境](docs/features/agent-environment.md) · [架构和行为边界](docs/dev-spec/application-behavior.md)
 
@@ -16,13 +16,15 @@
 
 macOS 原生 ChatGPT.app 不等同于 Electron Codex.app，不能套用相同的域名阻断参数。
 
-Codex 与 Claude 各自独立生效：可以 Codex 停在官方账号，同时 Claude 走自定义 API。两边的草稿在同一窗口编辑，切换客户端不丢失编辑。
+Codex、Claude 与 Antigravity 各自独立生效：可以 Codex 停在官方账号、Claude 走自定义 API、Antigravity 配置独立启动代理。所有客户端的草稿在同一窗口编辑，切换客户端不丢失编辑。
 
 ## 桌面使用
 
-1. 打开应用，选择 Codex 或 Claude，再选择“官方账号”或“自定义 API”，添加或选择配置。
+1. 打开应用，选择 Codex、Claude 或 Antigravity；Codex / Claude 再选择“官方账号”或“自定义 API”，添加或选择配置；Antigravity 填写或清空独立 HTTP 代理。
 2. 填写并点击当前页的“保存配置”。保存不会启动或停止客户端。
 3. 点击底部“启动”。未保存修改或外部配置变化会阻止启动，并保留草稿。
+
+Antigravity 当前仅提供独立 HTTP 代理配置与桌面版启动，不含账号、自定义 API、历史修复或环境管理。代理非空时同时注入 `--proxy-server` 与 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`（自动覆盖 `localhost,127.0.0.1,::1`），留空时两者都不注入；不修改系统代理、用户环境变量或 Antigravity 自身文件。启动前检查 Antigravity 是否已在运行，已在运行时不停止它并提示先完全退出再启动。
 
 官方账号可通过官方客户端登录；Codex 还支持 CLI 生成 PKCE 授权链接，在其他机器的浏览器登录后将完整回调 URL 粘贴回终端。后续 token 刷新由官方客户端负责；本地存在凭据不代表账号有效。Claude 桌面版与 Claude Code 命令行的登录互不共享：acs 按账号保存并切换命令行的 `~/.claude/.credentials.json`，新增或尚未登录的 Claude 官方账号保存后命令行处于未登录状态，需在终端运行 `claude /login`，之后 acs 会把凭据归到该账号。桌面版的登录态由桌面版自己保存，acs 只切换 1P/3P，不切换桌面版登录的官方账号。官方模式可设置客户端共用的 HTTP 代理，每条自定义 API 配置也可单独设置代理（海外中转站等）。Codex 自定义模式直连时只阻断 Electron 外壳的指定云端域名，不阻断内置 app-server 访问自定义 API；配置了代理时改走代理，不再阻断。
 
@@ -35,6 +37,8 @@ Codex 只托管 `model_providers.custom`；手工添加的其他 provider 在保
 ![官方账号设置](docs/images/official-mode.png)
 
 ![自定义 API 设置](docs/images/custom-mode.png)
+
+![Antigravity 代理设置](docs/images/antigravity.png)
 
 ## Agent 环境与 CLI 安装
 
@@ -69,7 +73,7 @@ acs self update --yes
 
 ## 开发与验证
 
-终端运行 `acs` 进入全屏 TUI：两个客户端的活动配置始终可见，配置列表与完整详情并列，直接按键增改、切换、登录和显式启动；窄终端改为单栏。OAuth 临时退出全屏，输出可完整复制的授权链接。管道或重定向下无参仍输出列表，脚本可使用 `acs login <配置>`。跨机器可用 `export-custom` / `import-custom` 迁移自定义 API，导入不改动目标机器的活动配置。详见[CLI 用法](docs/features/usage.md#cli)。
+终端运行 `acs` 进入全屏 TUI：Codex、Claude 与 Antigravity 的活动摘要始终可见，Codex / Claude 并列展示配置列表与完整详情，Antigravity 展示代理配置与桌面启动入口；直接按键增改、切换、登录和显式启动，窄终端改为单栏。OAuth 临时退出全屏，输出可完整复制的授权链接。管道或重定向下无参仍输出列表，脚本可使用 `acs login <配置>` 或 `acs --agent antigravity proxy` / `run`。跨机器可用 `export-custom` / `import-custom` 迁移 Codex 与 Claude 的自定义 API，导入不改动目标机器的活动配置。详见[CLI 用法](docs/features/usage.md#cli)。
 
 `n` 先选择“官方账号 / 自定义 API”，官方账号只需名称；新增 Codex 官方账号保存后询问是否立即登录，可在确认处修改并保存官方代理。登录前显示实际换令牌路线，空官方代理沿用环境 / 系统代理，无可用代理才直连；直连可能受地区限制。未登录的 Codex 账号按 `l` 可再次进入登录确认，Claude 官方账号由 Claude 客户端自己登录。
 

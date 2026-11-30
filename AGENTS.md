@@ -29,6 +29,9 @@
 - 模式切换更新 `config.toml`、`auth.json` 与本机 `~/.acs/profiles.json`；切换 Tab 不落盘，保存或切换模式不得隐式修复历史对话。
 - Codex 官方模式支持 acs 核心的 PKCE 授权链接与粘贴完整回调 URL 登录，也可由官方客户端登录；后续 OAuth 刷新仍由官方客户端负责。Claude 登录与刷新由官方客户端负责。回调须严格校验地址及 state，换 token 与保存失败不得留下半写凭据，不记录回调 code 或 token。官方启动不得携带域名阻断或自定义 API 环境变量；仅凭本地凭证存在不得声称账号有效。
 - 所有 OAuth 入口在授权链接前显示实际换令牌代理：官方代理优先，未设置时按普通 HTTP 客户端的环境 / 系统代理发现并遵守 NO_PROXY，无可用路线才直连。路线在开始时冻结，显示与实际请求须一致，不隐式使用其他模式的代理。空官方代理给出地区限制提示；地区不支持错误指向登录确认的 p 和 CLI proxy 命令，服务端正文与凭据不进入错误日志。
+- 顶层客户端通过 `Client` 枚举（Codex、Claude、Antigravity）和 `Capabilities` 能力声明统一建模，在 GUI、CLI、TUI 中处于同一层级并共用选择、草稿、未保存检查、保存和启动流程。`Agent` 枚举保持只含 Codex 与 Claude，供账号/API 配置库、自定义配置迁移和 Agent 环境使用；环境功能必须仍只支持 Codex 与 Claude，拒绝未知 Agent。
+- Antigravity 当前仅具备独立 HTTP 代理配置和桌面版启动两项能力，不提供账号、自定义 API、登录、历史修复、环境/npm 管理或配置导入导出；不具备的能力在 GUI/TUI 中不出现，不放占位控件，CLI 对不支持的操作返回明确错误。
+- Antigravity 代理保存在 `~/.acs/profiles.json` 的 `antigravity.proxy_url`（兼容无该字段的既有配置库）；保存 Antigravity 不改动 Codex / Claude 的活动配置与快照，不借用它们的代理，不修改 Antigravity 自身文件、系统代理或用户环境变量。非空代理启动时同时注入 `--proxy-server` 与代理环境变量（`NO_PROXY` 覆盖 `localhost,127.0.0.1,::1`），空代理时两者都不添加；启动前检测进程运行状态，已在运行时不停止它并阻止启动，检测失败采用 fail-closed 策略阻止启动。
 - 官方代理按客户端保存在 `official_proxy_url`，自定义 API 代理按配置保存在 `custom_proxy_url`；当前模式生效的代理同步到 Codex `.env` 的 `ACS PROXY` 标记区块和 Claude `settings.json` 的 env，并注入桌面启动参数和子进程环境。不得修改 Windows 系统代理或用户环境变量；生效代理为空时只移除管理区块或键，保留原有内容。回归覆盖地址校验、父进程环境不变、幂等、禁用、模式保留、异常标记预检及包含 `.env` 的目标文件保存失败回滚。
 - 切换前保留当前凭证及各模式模型设置，官方退出登录后不得恢复旧令牌。多文件保存失败必须尝试恢复原状态并阻止启动。
 - 认证类型由 `auth.json` 决定，不写入 `forced_login_method`；存在显式限制时提示冲突。`cli_auth_credentials_store` 默认不写，已有 `file` 保留，其他显式存储方式提示冲突。
