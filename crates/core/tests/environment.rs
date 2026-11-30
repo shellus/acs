@@ -44,6 +44,7 @@ fn strict_fields_agents_and_model_validation() {
         MANIFEST.replace("example-disabled]", "../escape]"),
         MANIFEST.replace("example-disabled]", "example, example]"),
         MANIFEST.replace("claude: {}", "example-agent: {}"),
+        MANIFEST.replace("claude: {}", "antigravity: {}"),
         MANIFEST.replace("claude: {}", "claude: {typo: true}"),
         MANIFEST.replace("vendor: skills/vendor", "vendor: skills/vendor, typo: true"),
         MANIFEST.replace("version: 2", "unknown: true\nversion: 2"),
@@ -59,6 +60,7 @@ fn strict_fields_agents_and_model_validation() {
         LOCK.replace("'1.0.0'", "''"),
         LOCK.replace("sources: {}", "sources: {}\ntypo: true"),
         LOCK.replace("claude:", "example-agent:"),
+        LOCK.replace("claude:", "antigravity:"),
     ] {
         put(d.path(), "environment.lock", &lock);
         assert!(Repository::load(d.path()).is_err());
@@ -129,6 +131,7 @@ fn local_configuration_roundtrip_defaults_and_rejections() {
         "version: 1\nenvironment: {branch: ''}",
         "version: 1\nenvironment: {agents: [codex, codex]}",
         "version: 1\nenvironment: {agents: [example-agent]}",
+        "version: 1\nenvironment: {agents: [antigravity]}",
         "version: 1\nenvironment: {unknown: true}",
         "version: 1\nunknown: true",
     ] {

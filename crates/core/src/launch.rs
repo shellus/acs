@@ -1,11 +1,11 @@
 use crate::{
     config::{normalize_proxy, proxy_variables},
-    Agent, Mode, Roots,
+    Agent, Client, Mode, Roots,
 };
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command},
 };
 
@@ -28,12 +28,85 @@ pub struct Settings {
     /// 当前模式保存的模型名；Claude 桌面版据此判断能否启动。
     pub model: String,
 }
+/// Antigravity 桌面版启动设置；只携带独立代理配置，不含账号或自定义 API。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AntigravitySettings {
+    pub proxy: String,
+}
+/// 统一的客户端启动设置；按客户端能力生成启动计划并执行启动。
+pub enum Launch {
+    Agent(Settings),
+    Antigravity(AntigravitySettings),
+}
+impl Launch {
+    pub fn client(&self) -> Client {
+        match self {
+            Launch::Agent(settings) => settings.agent.into(),
+            Launch::Antigravity(_) => Client::Antigravity,
+        }
+    }
+    pub fn plan(&self, executable: PathBuf, desktop: bool, args: Vec<String>) -> Result<Plan> {
+        let caps = self.client().capabilities();
+        if desktop && !caps.desktop_launch {
+            bail!("{} 不支持桌面版启动", self.client().label());
+        }
+        if !desktop && !caps.cli_launch {
+            bail!(
+                "{} 仅支持桌面版启动，不支持 CLI 启动",
+                self.client().label()
+            );
+        }
+        match self {
+            Launch::Agent(settings) => settings.plan(executable, desktop, args),
+            Launch::Antigravity(settings) => settings.plan(executable, args),
+        }
+    }
+    pub fn spawn_desktop(&self, plan: &Plan) -> Result<()> {
+        match self {
+            Launch::Agent(_) => plan.spawn_desktop(),
+            Launch::Antigravity(_) => spawn_antigravity(plan),
+        }
+    }
+    pub fn launch_desktop(&self) -> Result<()> {
+        let executable = desktop_executable_for(self.client())?;
+        let plan = self.plan(executable, true, Vec::new())?;
+        self.spawn_desktop(&plan)
+    }
+}
 #[derive(Debug, Serialize)]
 pub struct Plan {
     pub executable: PathBuf,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub remove_env: Vec<String>,
+}
+/// 将校验后的代理配置注入启动计划：桌面版同时传 `--proxy-server` 与代理环境变量；代理为空时不添加。
+fn apply_proxy(plan: &mut Plan, proxy: &str, desktop: bool) -> Result<bool> {
+    let proxy = normalize_proxy(proxy)?;
+    if proxy.is_empty() {
+        return Ok(false);
+    }
+    if desktop {
+        plan.args.push(format!("--proxy-server={proxy}"));
+    }
+    plan.env.extend(
+        proxy_variables(&proxy)
+            .into_iter()
+            .map(|(k, v)| (k.into(), v)),
+    );
+    Ok(true)
+}
+impl AntigravitySettings {
+    pub fn plan(&self, executable: PathBuf, args: Vec<String>) -> Result<Plan> {
+        let mut plan = Plan {
+            executable,
+            args,
+            env: Vec::new(),
+            remove_env: Vec::new(),
+        };
+        apply_proxy(&mut plan, &self.proxy, true)?;
+        Ok(plan)
+    }
 }
 impl Settings {
     pub fn plan(&self, executable: PathBuf, desktop: bool, args: Vec<String>) -> Result<Plan> {
@@ -67,23 +140,13 @@ impl Settings {
                 self.roots.codex.to_string_lossy().into(),
             ));
         }
-        let proxy = normalize_proxy(&self.proxy)?;
-        if proxy.is_empty() {
+        if !apply_proxy(&mut plan, &self.proxy, desktop)? {
             // 直连时 OpenAI 云端域名会让 Codex 的 Electron 外壳长时间卡住，只能阻断；
             // 走代理时这些域名可正常访问，不再阻断。Claude 桌面版在 3P 模式下不访问 claude.ai。
             if desktop && self.agent == Agent::Codex && self.mode == Mode::Custom {
                 plan.args
                     .push(format!("--host-resolver-rules={RESOLVER_RULES}"));
             }
-        } else {
-            if desktop {
-                plan.args.push(format!("--proxy-server={proxy}"));
-            }
-            plan.env.extend(
-                proxy_variables(&proxy)
-                    .into_iter()
-                    .map(|(k, v)| (k.into(), v)),
-            );
         }
         Ok(plan)
     }
@@ -126,50 +189,231 @@ impl Plan {
 }
 
 pub fn desktop_executable(agent: Agent) -> Result<PathBuf> {
+    desktop_executable_for(agent.into())
+}
+pub fn desktop_executable_for(client: Client) -> Result<PathBuf> {
+    match client {
+        Client::Antigravity => antigravity_executable(),
+        Client::Codex | Client::Claude => {
+            let agent = client.as_agent().expect("Codex/Claude 必为 Agent");
+            #[cfg(windows)]
+            {
+                let packages = windows::installed_packages(agent).unwrap_or_default();
+                if let Some(package) = packages.into_iter().next() {
+                    return Ok(package.executable);
+                }
+                // 旧版 Claude 桌面安装器（Squirrel）装在用户目录，不是 MSIX 包。
+                if agent == Agent::Claude {
+                    if let Some(path) = dirs::data_local_dir()
+                        .map(|dir| dir.join("AnthropicClaude").join("claude.exe"))
+                        .filter(|path| path.is_file())
+                    {
+                        return Ok(path);
+                    }
+                }
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let bundle = match agent {
+                    Agent::Codex => "Codex.app/Contents/MacOS/Codex",
+                    Agent::Claude => "Claude.app/Contents/MacOS/Claude",
+                };
+                let mut roots = vec![PathBuf::from("/Applications")];
+                if let Some(home) = dirs::home_dir() {
+                    roots.push(home.join("Applications"));
+                }
+                for root in roots {
+                    let path = root.join(bundle);
+                    if path.is_file() {
+                        return Ok(path);
+                    }
+                }
+            }
+            bail!(
+                "未找到 {} 桌面客户端；请点击“安装客户端”，或在 CLI 使用 --executable 指定路径",
+                agent.label()
+            )
+        }
+    }
+}
+pub fn launch_desktop(settings: Settings) -> Result<()> {
+    Launch::Agent(settings).launch_desktop()
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+fn find_antigravity_in(candidates: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+pub fn antigravity_executable() -> Result<PathBuf> {
     #[cfg(windows)]
     {
-        let packages = windows::installed_packages(agent).unwrap_or_default();
-        if let Some(package) = packages.into_iter().next() {
-            return Ok(package.executable);
+        let mut candidates = Vec::new();
+        if let Some(dir) = dirs::data_local_dir() {
+            candidates.push(
+                dir.join("Programs")
+                    .join("antigravity")
+                    .join("Antigravity.exe"),
+            );
         }
-        // 旧版 Claude 桌面安装器（Squirrel）装在用户目录，不是 MSIX 包。
-        if agent == Agent::Claude {
-            if let Some(path) = dirs::data_local_dir()
-                .map(|dir| dir.join("AnthropicClaude").join("claude.exe"))
-                .filter(|path| path.is_file())
-            {
-                return Ok(path);
-            }
+        if let Some(dir) = std::env::var_os("ProgramFiles").map(PathBuf::from) {
+            candidates.push(dir.join("Antigravity").join("Antigravity.exe"));
         }
+        if let Some(path) = find_antigravity_in(candidates) {
+            return Ok(path);
+        }
+        bail!(
+            "未找到 Antigravity 桌面客户端（已检查 %LOCALAPPDATA%\\Programs\\antigravity\\Antigravity.exe）；请确认已安装，或在 CLI 使用 --executable 指定路径"
+        )
     }
     #[cfg(target_os = "macos")]
     {
-        let bundle = match agent {
-            Agent::Codex => "Codex.app/Contents/MacOS/Codex",
-            Agent::Claude => "Claude.app/Contents/MacOS/Claude",
-        };
-        let mut roots = vec![PathBuf::from("/Applications")];
+        let mut candidates = vec![PathBuf::from(
+            "/Applications/Antigravity.app/Contents/MacOS/Antigravity",
+        )];
         if let Some(home) = dirs::home_dir() {
-            roots.push(home.join("Applications"));
+            candidates.push(home.join("Applications/Antigravity.app/Contents/MacOS/Antigravity"));
         }
-        for root in roots {
-            let path = root.join(bundle);
-            if path.is_file() {
-                return Ok(path);
+        if let Some(path) = find_antigravity_in(candidates) {
+            return Ok(path);
+        }
+        bail!(
+            "未找到 Antigravity 桌面客户端（已检查 /Applications 与 ~/Applications）；请确认已安装，或在 CLI 使用 --executable 指定路径"
+        )
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        bail!(
+            "Linux 不支持自动查找 Antigravity 桌面客户端；如已安装请在 CLI 使用 --executable 指定路径"
+        )
+    }
+}
+
+fn running_processes() -> Result<Vec<(u32, String)>> {
+    #[cfg(windows)]
+    {
+        windows::running_processes()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let output = Command::new("/bin/ps")
+            .args(["-A", "-o", "pid=,comm="])
+            .output()
+            .context("执行 /bin/ps 检查运行进程失败")?;
+        if !output.status.success() {
+            bail!(
+                "/bin/ps 退出码异常（{}）：{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        let mut list = Vec::new();
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            let trimmed = line.trim();
+            let Some((pid_str, comm)) = trimmed.split_once(char::is_whitespace) else {
+                continue;
+            };
+            let Ok(pid) = pid_str.parse::<u32>() else {
+                continue;
+            };
+            if let Some(name) = Path::new(comm.trim()).file_name().and_then(|n| n.to_str()) {
+                list.push((pid, name.to_owned()));
             }
         }
+        Ok(list)
     }
-    bail!(
-        "未找到 {} 桌面客户端；请点击“安装客户端”，或在 CLI 使用 --exe 指定路径",
-        agent.label()
-    )
+    #[cfg(target_os = "linux")]
+    {
+        let mut list = Vec::new();
+        for entry in std::fs::read_dir("/proc").context("读取 /proc 检查运行进程失败")? {
+            let Ok(entry) = entry else {
+                continue;
+            };
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|s| s.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            let path = entry.path();
+            let name = std::fs::read_link(path.join("exe"))
+                .ok()
+                .and_then(|target| target.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .or_else(|| {
+                    std::fs::read_to_string(path.join("comm"))
+                        .ok()
+                        .map(|s| s.trim_end_matches(['\r', '\n']).to_owned())
+                });
+            if let Some(name) = name {
+                list.push((pid, name));
+            }
+        }
+        Ok(list)
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        bail!("当前平台不支持检查进程运行状态")
+    }
 }
-pub fn launch_desktop(settings: Settings) -> Result<()> {
-    let executable = desktop_executable(settings.agent)?;
-    settings
-        .plan(executable, true, Vec::new())?
-        .spawn_desktop()?;
+
+fn matches_running_process(processes: &[(u32, String)], self_pid: u32, target_name: &str) -> bool {
+    processes.iter().any(|(pid, name)| {
+        if *pid == self_pid {
+            return false;
+        }
+        if cfg!(any(windows, target_os = "macos")) {
+            name.eq_ignore_ascii_case(target_name)
+        } else {
+            name == target_name
+        }
+    })
+}
+
+pub fn is_antigravity_running(executable: &Path) -> Result<bool> {
+    let target = executable
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .context("无法确定 Antigravity 可执行文件名")?;
+    let processes = running_processes()?;
+    Ok(matches_running_process(
+        &processes,
+        std::process::id(),
+        target,
+    ))
+}
+
+fn spawn_antigravity_with(
+    plan: &Plan,
+    is_running: impl FnOnce(&Path) -> Result<bool>,
+) -> Result<()> {
+    if plan
+        .executable
+        .parent()
+        .is_some_and(|parent| !parent.as_os_str().is_empty())
+        && !plan.executable.is_file()
+    {
+        bail!(
+            "未找到 Antigravity 可执行文件：{}",
+            plan.executable.display()
+        );
+    }
+    match is_running(&plan.executable) {
+        Ok(true) => bail!(
+            "Antigravity 正在运行；请先完全退出 Antigravity（含托盘或后台进程）后再通过 acs 启动，否则代理设置不会生效"
+        ),
+        Err(error) => bail!(
+            "无法检查 Antigravity 运行状态（{error:#}）；为避免已运行实例忽略代理设置，已阻止启动，请确认完全退出后重试"
+        ),
+        Ok(false) => {}
+    }
+    plan.spawn()?;
     Ok(())
+}
+
+pub fn spawn_antigravity(plan: &Plan) -> Result<()> {
+    spawn_antigravity_with(plan, is_antigravity_running)
 }
 pub fn cli_executable(agent: Agent) -> PathBuf {
     let stem = match agent {
@@ -190,6 +434,13 @@ pub fn cli_executable(agent: Agent) -> PathBuf {
     PathBuf::from(stem)
 }
 pub fn open_download(agent: Agent, updates: bool) -> Result<()> {
+    open_download_for(agent.into(), updates)
+}
+pub fn open_download_for(client: Client, updates: bool) -> Result<()> {
+    if !client.capabilities().download_links {
+        bail!("{} 暂不提供安装或更新下载入口", client.label());
+    }
+    let agent = client.as_agent().expect("提供下载入口的客户端必为 Agent");
     if agent == Agent::Claude {
         // 桌面版自带更新；下载地址按平台跳转到最新安装包，需要浏览器请求。
         let url = if updates {
@@ -224,4 +475,209 @@ pub fn open_download(agent: Agent, updates: bool) -> Result<()> {
         open::that("https://chatgpt.com/codex")?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn antigravity_plan_sets_proxy_flag_and_env_with_loopback_bypass_and_omits_when_empty() {
+        let before: BTreeMap<_, _> = std::env::vars_os().collect();
+        let with_proxy = AntigravitySettings {
+            proxy: "http://127.0.0.1:7890/".into(),
+        }
+        .plan(PathBuf::from("Antigravity.exe"), vec!["--example".into()])
+        .unwrap();
+        assert_eq!(
+            with_proxy.args,
+            vec!["--example", "--proxy-server=http://127.0.0.1:7890"]
+        );
+        let env: BTreeMap<_, _> = with_proxy.env.iter().cloned().collect();
+        assert_eq!(
+            env.get("HTTP_PROXY").map(String::as_str),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(
+            env.get("HTTPS_PROXY").map(String::as_str),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(
+            env.get("ALL_PROXY").map(String::as_str),
+            Some("http://127.0.0.1:7890")
+        );
+        let no_proxy = env.get("NO_PROXY").map(String::as_str).unwrap_or("");
+        assert!(no_proxy.contains("localhost"));
+        assert!(no_proxy.contains("127.0.0.1"));
+        assert!(no_proxy.contains("::1"));
+        assert_eq!(env.get("NODE_USE_ENV_PROXY").map(String::as_str), Some("1"));
+        assert!(with_proxy.remove_env.is_empty());
+
+        let without_proxy = AntigravitySettings {
+            proxy: "   ".into(),
+        }
+        .plan(PathBuf::from("Antigravity.exe"), vec!["--example".into()])
+        .unwrap();
+        assert_eq!(without_proxy.args, vec!["--example"]);
+        assert!(without_proxy.env.is_empty());
+        assert!(without_proxy.remove_env.is_empty());
+
+        assert!(AntigravitySettings {
+            proxy: "http://user:pass@127.0.0.1:7890".into(),
+        }
+        .plan(PathBuf::from("Antigravity.exe"), Vec::new())
+        .is_err());
+
+        assert_eq!(before, std::env::vars_os().collect());
+    }
+
+    #[test]
+    fn antigravity_discovery_and_running_checks_block_missing_running_and_probe_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("Antigravity.exe");
+        let existing = dir.path().join("bin").join("Antigravity.exe");
+        std::fs::create_dir_all(existing.parent().unwrap()).unwrap();
+        std::fs::write(&existing, b"example").unwrap();
+        assert_eq!(
+            find_antigravity_in([missing.clone(), existing.clone()]),
+            Some(existing.clone())
+        );
+        assert_eq!(find_antigravity_in([missing.clone()]), None);
+
+        let plan_missing = AntigravitySettings {
+            proxy: "http://127.0.0.1:7890".into(),
+        }
+        .plan(missing, Vec::new())
+        .unwrap();
+        let err = spawn_antigravity_with(&plan_missing, |_| Ok(false)).unwrap_err();
+        assert!(err.to_string().contains("未找到"), "{err:#}");
+
+        let plan_existing = AntigravitySettings {
+            proxy: "http://127.0.0.1:7890".into(),
+        }
+        .plan(existing, Vec::new())
+        .unwrap();
+        let running = spawn_antigravity_with(&plan_existing, |_| Ok(true)).unwrap_err();
+        assert!(running.to_string().contains("正在运行"), "{running:#}");
+        assert!(running.to_string().contains("完全退出"), "{running:#}");
+
+        let failed_check =
+            spawn_antigravity_with(&plan_existing, |_| bail!("example probe error")).unwrap_err();
+        assert!(
+            failed_check
+                .to_string()
+                .contains("无法检查 Antigravity 运行状态"),
+            "{failed_check:#}"
+        );
+        assert!(
+            failed_check.to_string().contains("已阻止启动"),
+            "{failed_check:#}"
+        );
+    }
+
+    #[test]
+    fn process_enumeration_finds_current_process_and_matcher_excludes_self() {
+        let processes = running_processes().unwrap();
+        let self_pid = std::process::id();
+        let self_name = std::env::current_exe()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            processes
+                .iter()
+                .any(|(pid, name)| *pid == self_pid && name.eq_ignore_ascii_case(&self_name)),
+            "expected current process ({self_pid}, {self_name}) in process snapshot"
+        );
+        let sample = vec![
+            (self_pid, "Antigravity.exe".to_owned()),
+            (self_pid + 1, "Other.exe".to_owned()),
+        ];
+        assert!(!matches_running_process(
+            &sample,
+            self_pid,
+            "Antigravity.exe"
+        ));
+        let other = vec![(self_pid + 2, "antigravity.exe".to_owned())];
+        if cfg!(any(windows, target_os = "macos")) {
+            assert!(matches_running_process(&other, self_pid, "Antigravity.exe"));
+        }
+        let exact = vec![(self_pid + 3, "Antigravity".to_owned())];
+        assert!(matches_running_process(&exact, self_pid, "Antigravity"));
+        assert!(!matches_running_process(
+            &exact,
+            self_pid,
+            "acs-antigravity"
+        ));
+    }
+
+    #[test]
+    fn antigravity_spawn_passes_proxy_env_and_args_to_child_without_mutating_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("probe.txt");
+        let before: BTreeMap<_, _> = std::env::vars_os().collect();
+        #[cfg(windows)]
+        let (exe, base_args) = {
+            let script = dir.path().join("example-ag-probe.cmd");
+            std::fs::write(
+                &script,
+                format!(
+                    "@echo off\r\necho HTTP=%HTTP_PROXY%>\"{}\"\r\necho HTTPS=%HTTPS_PROXY%>>\"{}\"\r\necho NO=%NO_PROXY%>>\"{}\"\r\necho ARGS=%*>>\"{}\"\r\n",
+                    out.display(),
+                    out.display(),
+                    out.display(),
+                    out.display()
+                ),
+            )
+            .unwrap();
+            let comspec = std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
+            (
+                PathBuf::from(comspec),
+                vec!["/c".into(), script.to_string_lossy().into_owned()],
+            )
+        };
+        #[cfg(unix)]
+        let (exe, base_args) = {
+            use std::os::unix::fs::PermissionsExt;
+            let script = dir.path().join("example-ag-probe.sh");
+            std::fs::write(
+                &script,
+                format!(
+                    "#!/bin/sh\nprintf 'HTTP=%s\\nHTTPS=%s\\nNO=%s\\nARGS=%s\\n' \"$HTTP_PROXY\" \"$HTTPS_PROXY\" \"$NO_PROXY\" \"$*\" > '{}'\n",
+                    out.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            (script, Vec::new())
+        };
+        let plan = AntigravitySettings {
+            proxy: "http://127.0.0.1:7890".into(),
+        }
+        .plan(exe, base_args)
+        .unwrap();
+        spawn_antigravity_with(&plan, |_| Ok(false)).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !out.is_file() || std::fs::read_to_string(&out).unwrap_or_default().is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "antigravity probe did not write output"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        // Small settle time on Windows cmd redirection
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let text = std::fs::read_to_string(&out).unwrap();
+        assert!(text.contains("HTTP=http://127.0.0.1:7890"), "{text}");
+        assert!(text.contains("HTTPS=http://127.0.0.1:7890"), "{text}");
+        assert!(text.contains("NO=localhost,127.0.0.1,::1"), "{text}");
+        assert!(
+            text.contains("--proxy-server=http://127.0.0.1:7890"),
+            "{text}"
+        );
+        assert_eq!(before, std::env::vars_os().collect());
+    }
 }

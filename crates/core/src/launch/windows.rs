@@ -4,9 +4,9 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    ffi::OsString,
+    ffi::{c_void, OsString},
     fs,
-    os::windows::process::CommandExt,
+    os::windows::{ffi::OsStringExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -16,6 +16,87 @@ use winreg::{enums::HKEY_CURRENT_USER, RegKey};
 
 const BOOTSTRAP: &str = include_str!("windows.ps1");
 const CREATE_NO_WINDOW: u32 = 0x08000000;
+const TH32CS_SNAPPROCESS: u32 = 0x00000002;
+const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
+const ERROR_NO_MORE_FILES: i32 = 18;
+
+#[repr(C)]
+struct ProcessEntry32W {
+    dw_size: u32,
+    cnt_usage: u32,
+    th32_process_id: u32,
+    th32_default_heap_id: usize,
+    th32_module_id: u32,
+    cnt_threads: u32,
+    th32_parent_process_id: u32,
+    pc_pri_class_base: i32,
+    dw_flags: u32,
+    sz_exe_file: [u16; 260],
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> *mut c_void;
+    fn Process32FirstW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
+    fn Process32NextW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
+    fn CloseHandle(h_object: *mut c_void) -> i32;
+}
+
+struct HandleGuard(*mut c_void);
+impl Drop for HandleGuard {
+    fn drop(&mut self) {
+        unsafe {
+            CloseHandle(self.0);
+        }
+    }
+}
+
+pub(super) fn running_processes() -> Result<Vec<(u32, String)>> {
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot.is_null() || snapshot == INVALID_HANDLE_VALUE {
+        return Err(std::io::Error::last_os_error()).context("创建 Windows 进程快照失败");
+    }
+    let _guard = HandleGuard(snapshot);
+    let mut entry = ProcessEntry32W {
+        dw_size: std::mem::size_of::<ProcessEntry32W>() as u32,
+        cnt_usage: 0,
+        th32_process_id: 0,
+        th32_default_heap_id: 0,
+        th32_module_id: 0,
+        cnt_threads: 0,
+        th32_parent_process_id: 0,
+        pc_pri_class_base: 0,
+        dw_flags: 0,
+        sz_exe_file: [0; 260],
+    };
+    let mut list = Vec::new();
+    if unsafe { Process32FirstW(snapshot, &mut entry) } == 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(ERROR_NO_MORE_FILES) {
+            return Ok(list);
+        }
+        return Err(error).context("枚举 Windows 进程列表失败");
+    }
+    loop {
+        let length = entry
+            .sz_exe_file
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(entry.sz_exe_file.len());
+        let name = OsString::from_wide(&entry.sz_exe_file[..length])
+            .to_string_lossy()
+            .into_owned();
+        list.push((entry.th32_process_id, name));
+        if unsafe { Process32NextW(snapshot, &mut entry) } == 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(ERROR_NO_MORE_FILES) {
+                break;
+            }
+            return Err(error).context("读取 Windows 进程信息失败");
+        }
+    }
+    Ok(list)
+}
 
 pub(super) struct Package {
     pub executable: PathBuf,
@@ -244,7 +325,6 @@ mod tests {
     use super::*;
     use crate::{launch::Settings, Agent, Mode, Roots};
     use base64::{engine::general_purpose::STANDARD, Engine};
-    use std::{ffi::c_void, os::windows::ffi::OsStringExt};
 
     #[link(name = "shell32")]
     extern "system" {

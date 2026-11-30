@@ -71,6 +71,7 @@ pub fn import(store: Store, file: &Path) -> Result<usize> {
     let mut libraries = Libraries {
         codex: s.original.codex.library.clone(),
         claude: s.original.claude.library.clone(),
+        antigravity: s.original.antigravity.clone(),
     };
     let mut added = 0;
     for (agent, incoming) in [(Agent::Codex, bundle.codex), (Agent::Claude, bundle.claude)] {
@@ -207,12 +208,22 @@ mod tests {
             .push_str("\n[model_providers.custom.retry]\nunknown_limit = 7\n");
         std::fs::write(&file, serde_json::to_vec(&bundle).unwrap()).unwrap();
         let (_target_dir, target) = fixture("example-existing-model");
-        crate::storage::write(&target.roots.acs.join("profiles.json"), None).unwrap();
+        {
+            let mut ts = Session::open(target.clone()).unwrap();
+            let mut td = ts.original.clone();
+            td.antigravity.proxy_url = "http://127.0.0.1:7899".into();
+            ts.save_client(&ts.view().revision, &td, crate::Client::Antigravity)
+                .unwrap();
+        }
         let before = target.snapshot().unwrap();
         assert_eq!(import(target.clone(), &file).unwrap(), 2);
         let after = target.snapshot().unwrap();
         assert_eq!(before[1..], after[1..]);
         let reopened = Session::open(target.clone()).unwrap();
+        assert_eq!(
+            reopened.original.antigravity.proxy_url,
+            "http://127.0.0.1:7899"
+        );
         for a in Agent::ALL {
             assert_eq!(reopened.original.agent(a).library.custom_providers.len(), 2);
             let selected = reopened

@@ -1,6 +1,6 @@
 use acs_core::{
     config::{normalize_proxy, proxy_env},
-    history, Agent, CustomFields, Mode, Roots, Session, Store, WindowState,
+    history, Agent, Client, CustomFields, Mode, Roots, Session, Store, WindowState,
 };
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -412,6 +412,7 @@ fn short_ids_are_unique_across_clients_and_modes_and_duplicates_never_save() {
         let libraries = acs_core::Libraries {
             codex: invalid.codex.library,
             claude: invalid.claude.library,
+            ..Default::default()
         };
         fs::write(
             store.roots.acs.join("profiles.json"),
@@ -1007,4 +1008,161 @@ fn window_geometry_persists_without_disturbing_the_saved_file_baseline() {
     assert_eq!(store.window_state(), Some(state));
     // 窗口几何不属于目标文件基线，记住尺寸不得让已打开的草稿失效。
     session.save(&revision, &session.original.clone()).unwrap();
+}
+
+#[test]
+fn antigravity_is_a_third_client_with_independent_proxy_and_launch_capabilities() {
+    let (_dir, store) = fixture();
+    // 能力声明与 Agent 边界：Antigravity 仅具备代理与桌面启动，不进入环境 Agent 枚举。
+    let caps = Client::Antigravity.capabilities();
+    assert!(!caps.profiles && caps.proxy && !caps.cli_launch && caps.desktop_launch);
+    assert!(!caps.oauth_login && !caps.history_repair && !caps.download_links);
+    assert_eq!(
+        "antigravity".parse::<Client>().unwrap(),
+        Client::Antigravity
+    );
+    assert!("antigravity".parse::<Agent>().is_err());
+    assert!(acs_core::launch::open_download_for(Client::Antigravity, false).is_err());
+
+    // 兼容现有无 antigravity 字段的 profiles.json。
+    fs::create_dir_all(&store.roots.acs).unwrap();
+    fs::write(
+        store.roots.acs.join("profiles.json"),
+        r#"{"codex":{},"claude":{}}"#,
+    )
+    .unwrap();
+    let mut session = Session::open(store.clone()).unwrap();
+    assert_eq!(session.original.client_proxy(Client::Antigravity), "");
+
+    // 即使 Codex 和 Claude 尚无任何配置，Antigravity 代理仍可经统一 save_client 保存、清空和生成启动计划。
+    let mut draft = session.original.clone();
+    draft.set_client_proxy(Client::Antigravity, "http://127.0.0.1:7890/".into());
+    // 未保存修改必须阻止启动 Antigravity。
+    assert!(session
+        .launch_for(&session.view().revision, &draft, Client::Antigravity)
+        .is_err());
+
+    let view = session
+        .save_client(&session.view().revision, &draft, Client::Antigravity)
+        .unwrap();
+    assert_eq!(
+        view.draft.client_proxy(Client::Antigravity),
+        "http://127.0.0.1:7890"
+    );
+    assert!(!store.roots.codex.join("config.toml").exists());
+    assert!(!store.roots.codex.join(".env").exists());
+    assert!(!store.roots.claude.join("settings.json").exists());
+
+    // 启动计划：拒绝非桌面模式；桌面模式携带 --proxy-server 和全套代理变量（含 NO_PROXY 覆盖本机）。
+    let launch = session
+        .launch_for(&view.revision, &view.draft, Client::Antigravity)
+        .unwrap();
+    assert!(launch
+        .plan(
+            std::path::PathBuf::from("Antigravity.exe"),
+            false,
+            Vec::new()
+        )
+        .is_err());
+    let plan = launch
+        .plan(
+            std::path::PathBuf::from("Antigravity.exe"),
+            true,
+            Vec::new(),
+        )
+        .unwrap();
+    assert_eq!(plan.args, vec!["--proxy-server=http://127.0.0.1:7890"]);
+    assert!(plan
+        .env
+        .iter()
+        .any(|(k, v)| k == "HTTPS_PROXY" && v == "http://127.0.0.1:7890"));
+    assert!(plan.env.iter().any(|(k, v)| k == "NO_PROXY"
+        && v.contains("127.0.0.1")
+        && v.contains("localhost")
+        && v.contains("::1")));
+
+    // 无效地址被核心拒绝，不改写已保存内容。
+    let before = store.snapshot().unwrap();
+    let mut bad = view.draft.clone();
+    bad.set_client_proxy(Client::Antigravity, "socks5://127.0.0.1:1080".into());
+    assert!(session
+        .save_client(&view.revision, &bad, Client::Antigravity)
+        .is_err());
+    assert_eq!(store.snapshot().unwrap(), before);
+
+    // 清空代理后，启动计划不带 --proxy-server 与代理环境变量。
+    let mut cleared = view.draft.clone();
+    cleared.set_client_proxy(Client::Antigravity, String::new());
+    let view = session
+        .save_client(&view.revision, &cleared, Client::Antigravity)
+        .unwrap();
+    assert_eq!(view.draft.client_proxy(Client::Antigravity), "");
+    let plan = session
+        .launch_for(&view.revision, &view.draft, Client::Antigravity)
+        .unwrap()
+        .plan(
+            std::path::PathBuf::from("Antigravity.exe"),
+            true,
+            Vec::new(),
+        )
+        .unwrap();
+    assert!(plan.args.is_empty());
+    assert!(plan.env.is_empty());
+
+    // 即使 Codex 和 Claude 配置了自己的代理，Antigravity 仍保持为空，绝不隐式借用。
+    let mut with_agents = view.draft.clone();
+    with_agents.codex.mode = Mode::Official;
+    with_agents
+        .codex
+        .add(Mode::Official, "example codex", None)
+        .unwrap();
+    with_agents.set_client_proxy(Client::Codex, "http://127.0.0.1:8888".into());
+    with_agents.claude.mode = Mode::Official;
+    with_agents
+        .claude
+        .add(Mode::Official, "example claude", None)
+        .unwrap();
+    with_agents.set_client_proxy(Client::Claude, "http://127.0.0.1:9999".into());
+    let view = session.save(&view.revision, &with_agents).unwrap();
+    let codex_config = fs::read(store.roots.codex.join("config.toml")).unwrap();
+    let codex_env = fs::read(store.roots.codex.join(".env")).unwrap();
+    let claude_settings = fs::read(store.roots.claude.join("settings.json")).unwrap();
+    assert_eq!(view.draft.client_proxy(Client::Antigravity), "");
+    let plan = session
+        .launch_for(&view.revision, &view.draft, Client::Antigravity)
+        .unwrap()
+        .plan(
+            std::path::PathBuf::from("Antigravity.exe"),
+            true,
+            Vec::new(),
+        )
+        .unwrap();
+    assert!(plan.args.is_empty() && plan.env.is_empty());
+
+    // 保存 Antigravity 代理不得改动 Codex / Claude 的活动配置与快照。
+    let mut next = view.draft.clone();
+    next.set_client_proxy(Client::Antigravity, "http://127.0.0.1:7890".into());
+    let view = session
+        .save_client(&view.revision, &next, Client::Antigravity)
+        .unwrap();
+    assert_eq!(
+        fs::read(store.roots.codex.join("config.toml")).unwrap(),
+        codex_config
+    );
+    assert_eq!(fs::read(store.roots.codex.join(".env")).unwrap(), codex_env);
+    assert_eq!(
+        fs::read(store.roots.claude.join("settings.json")).unwrap(),
+        claude_settings
+    );
+
+    // 外部修改文件会阻止保存与启动。
+    let mut next = view.draft.clone();
+    next.set_client_proxy(Client::Antigravity, "http://127.0.0.1:7891".into());
+    fs::write(store.roots.codex.join(".env"), "EXAMPLE=external\n").unwrap();
+    assert!(session
+        .save_client(&view.revision, &next, Client::Antigravity)
+        .is_err());
+    assert!(session
+        .launch_for(&view.revision, &view.draft, Client::Antigravity)
+        .is_err());
 }

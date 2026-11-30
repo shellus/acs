@@ -11,6 +11,7 @@ pub mod transaction;
 pub mod transfer;
 
 pub use config::{
-    Agent, AgentDraft, CustomFields, Draft, Libraries, Library, Mode, Profile, Session, View,
+    Agent, AgentDraft, Antigravity, Capabilities, Client, CustomFields, Draft, Libraries, Library,
+    Mode, Profile, Session, View,
 };
 pub use storage::{Roots, Store, WindowState};

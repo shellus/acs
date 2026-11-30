@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 
-/// 被管理的客户端。两个客户端各自独立生效，不是二选一：Codex 可以停在官方账号，
-/// 同时 Claude 走自定义 API。
+/// 具备账号、自定义 API 与环境管理能力的 Agent。
+/// 环境管理（YAML 严格解析、npm 安装与 Skills 部署）只支持这两个 Agent，拒绝未知值。
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
@@ -34,6 +34,104 @@ impl std::str::FromStr for Agent {
             "codex" => Ok(Agent::Codex),
             "claude" => Ok(Agent::Claude),
             other => bail!("未知客户端 {other}，可选 codex 或 claude"),
+        }
+    }
+}
+
+/// 各客户端声明的能力边界；UI、CLI 与核心按能力决定行为，不靠散落特判。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capabilities {
+    /// 支持官方账号与自定义 API 配置管理（及导入导出）
+    pub profiles: bool,
+    /// 支持独立 HTTP 代理管理
+    pub proxy: bool,
+    /// 支持 CLI 启动
+    pub cli_launch: bool,
+    /// 支持桌面客户端启动
+    pub desktop_launch: bool,
+    /// 支持 OAuth 回调登录
+    pub oauth_login: bool,
+    /// 支持历史对话 provider ID 修复
+    pub history_repair: bool,
+    /// 提供安装 / 更新下载入口
+    pub download_links: bool,
+}
+
+/// acs 管理的顶层客户端。三个客户端处于同一层级，各自独立生效，通过能力声明表达差异。
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Client {
+    #[default]
+    Codex,
+    Claude,
+    Antigravity,
+}
+impl Client {
+    pub const ALL: [Client; 3] = [Client::Codex, Client::Claude, Client::Antigravity];
+    pub fn label(self) -> &'static str {
+        match self {
+            Client::Codex => "Codex",
+            Client::Claude => "Claude",
+            Client::Antigravity => "Antigravity",
+        }
+    }
+    pub fn as_agent(self) -> Option<Agent> {
+        match self {
+            Client::Codex => Some(Agent::Codex),
+            Client::Claude => Some(Agent::Claude),
+            Client::Antigravity => None,
+        }
+    }
+    pub const fn capabilities(self) -> Capabilities {
+        match self {
+            Client::Codex => Capabilities {
+                profiles: true,
+                proxy: true,
+                cli_launch: true,
+                desktop_launch: true,
+                oauth_login: true,
+                history_repair: true,
+                download_links: true,
+            },
+            Client::Claude => Capabilities {
+                profiles: true,
+                proxy: true,
+                cli_launch: true,
+                desktop_launch: true,
+                oauth_login: false,
+                history_repair: false,
+                download_links: true,
+            },
+            Client::Antigravity => Capabilities {
+                profiles: false,
+                proxy: true,
+                cli_launch: false,
+                desktop_launch: true,
+                oauth_login: false,
+                history_repair: false,
+                download_links: false,
+            },
+        }
+    }
+}
+impl From<Agent> for Client {
+    fn from(agent: Agent) -> Self {
+        match agent {
+            Agent::Codex => Client::Codex,
+            Agent::Claude => Client::Claude,
+        }
+    }
+}
+impl std::str::FromStr for Client {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "codex" => Ok(Client::Codex),
+            "claude" => Ok(Client::Claude),
+            "antigravity" => Ok(Client::Antigravity),
+            other => bail!("未知客户端 {other}，可选 codex、claude 或 antigravity"),
         }
     }
 }
@@ -98,11 +196,18 @@ pub struct Library {
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
+/// Antigravity 桌面版独立启动配置。仅用于带代理启动，不参与账号、自定义 API 或环境管理。
+#[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Antigravity {
+    pub proxy_url: String,
+}
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Libraries {
     pub codex: Library,
     pub claude: Library,
+    pub antigravity: Antigravity,
 }
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CustomFields {
@@ -128,6 +233,8 @@ pub struct Draft {
     pub codex: AgentDraft,
     #[serde(default)]
     pub claude: AgentDraft,
+    #[serde(default)]
+    pub antigravity: Antigravity,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct View {
@@ -357,6 +464,31 @@ impl Draft {
             Agent::Claude => &mut self.claude,
         }
     }
+    /// 客户端级代理：Codex / Claude 为官方账号共用代理，Antigravity 为桌面启动代理。
+    pub fn client_proxy(&self, client: Client) -> &str {
+        match client {
+            Client::Codex => self
+                .codex
+                .library
+                .official_proxy_url
+                .as_deref()
+                .unwrap_or(""),
+            Client::Claude => self
+                .claude
+                .library
+                .official_proxy_url
+                .as_deref()
+                .unwrap_or(""),
+            Client::Antigravity => &self.antigravity.proxy_url,
+        }
+    }
+    pub fn set_client_proxy(&mut self, client: Client, url: String) {
+        match client {
+            Client::Codex => self.codex.library.official_proxy_url = Some(url),
+            Client::Claude => self.claude.library.official_proxy_url = Some(url),
+            Client::Antigravity => self.antigravity.proxy_url = url,
+        }
+    }
 }
 impl CustomFields {
     pub fn blank(agent: Agent) -> Self {
@@ -429,7 +561,11 @@ impl Session {
         validate_libraries([&libraries.codex, &libraries.claude])?;
         let codex = codex::capture(libraries.codex, &baseline)?;
         let claude = claude::capture(libraries.claude, &baseline)?;
-        let original = Draft { codex, claude };
+        let original = Draft {
+            codex,
+            claude,
+            antigravity: libraries.antigravity,
+        };
         Ok(Self {
             store,
             baseline,
@@ -453,9 +589,12 @@ impl Session {
         self.save_scope(rev, draft, None)
     }
     pub fn save_for(&mut self, rev: &str, draft: &Draft, agent: Agent) -> Result<View> {
-        self.save_scope(rev, draft, Some(agent))
+        self.save_client(rev, draft, agent.into())
     }
-    fn save_scope(&mut self, rev: &str, draft: &Draft, agent: Option<Agent>) -> Result<View> {
+    pub fn save_client(&mut self, rev: &str, draft: &Draft, client: Client) -> Result<View> {
+        self.save_scope(rev, draft, Some(client))
+    }
+    fn save_scope(&mut self, rev: &str, draft: &Draft, client: Option<Client>) -> Result<View> {
         let _lock = self.store.lock()?;
         self.check(rev)?;
         validate_libraries([&draft.codex.library, &draft.claude.library])?;
@@ -463,16 +602,21 @@ impl Session {
         let mut after = self.baseline.clone();
         let codex_changed = draft.codex != self.original.codex;
         let claude_changed = draft.claude != self.original.claude;
+        let antigravity_changed = draft.antigravity != self.original.antigravity;
         // 当前客户端即使没有修改也执行校验；其他客户端只处理实际草稿变更。
-        if codex_changed || agent.is_none_or(|a| a == Agent::Codex) {
+        if codex_changed || client.is_none_or(|c| c == Client::Codex) {
             codex::apply(&mut after, &self.baseline, &mut draft.codex)?;
         }
-        if claude_changed || agent.is_none_or(|a| a == Agent::Claude) {
+        if claude_changed || client.is_none_or(|c| c == Client::Claude) {
             claude::apply(&mut after, &self.baseline, &mut draft.claude)?;
+        }
+        if antigravity_changed || client.is_none_or(|c| c == Client::Antigravity) {
+            draft.antigravity.proxy_url = normalize_proxy(&draft.antigravity.proxy_url)?;
         }
         after[LIBRARY] = Some(serde_json::to_vec_pretty(&Libraries {
             codex: draft.codex.library.clone(),
             claude: draft.claude.library.clone(),
+            antigravity: draft.antigravity.clone(),
         })?);
         self.store.commit(&self.baseline, &after)?;
         self.baseline = after;
@@ -488,26 +632,46 @@ impl Session {
         draft: &Draft,
         agent: Agent,
     ) -> Result<crate::launch::Settings> {
+        match self.launch_for(rev, draft, agent.into())? {
+            crate::launch::Launch::Agent(settings) => Ok(settings),
+            crate::launch::Launch::Antigravity(_) => unreachable!("Agent 客户端必返回 Agent 设置"),
+        }
+    }
+    pub fn launch_for(
+        &self,
+        rev: &str,
+        draft: &Draft,
+        client: Client,
+    ) -> Result<crate::launch::Launch> {
         self.check(rev)?;
         if draft != &self.original {
             bail!("有未保存修改，请先保存配置")
         }
-        let mode = match agent {
-            Agent::Codex => codex::launch_check(&self.baseline)?,
-            Agent::Claude => claude::launch_check(&self.baseline)?,
-        };
-        let library = &self.original.agent(agent).library;
-        Ok(crate::launch::Settings {
-            agent,
-            mode,
-            proxy: normalize_proxy(library.proxy(mode))?,
-            roots: self.store.roots.clone(),
-            model: match mode {
-                Mode::Official => library.official_model.clone(),
-                Mode::Custom => library.selected(mode).and_then(|p| p.custom_model.clone()),
+        match client.as_agent() {
+            Some(agent) => {
+                let mode = match agent {
+                    Agent::Codex => codex::launch_check(&self.baseline)?,
+                    Agent::Claude => claude::launch_check(&self.baseline)?,
+                };
+                let library = &self.original.agent(agent).library;
+                Ok(crate::launch::Launch::Agent(crate::launch::Settings {
+                    agent,
+                    mode,
+                    proxy: normalize_proxy(library.proxy(mode))?,
+                    roots: self.store.roots.clone(),
+                    model: match mode {
+                        Mode::Official => library.official_model.clone(),
+                        Mode::Custom => library.selected(mode).and_then(|p| p.custom_model.clone()),
+                    }
+                    .unwrap_or_default(),
+                }))
             }
-            .unwrap_or_default(),
-        })
+            None => Ok(crate::launch::Launch::Antigravity(
+                crate::launch::AntigravitySettings {
+                    proxy: normalize_proxy(&self.original.antigravity.proxy_url)?,
+                },
+            )),
+        }
     }
 }
 
