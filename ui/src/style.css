@@ -122,6 +122,7 @@ input {
 }
 .agent-icon.codex { background: #6f5ae6; color: #fff; }
 .agent-icon.claude { background: #d97745; color: #fff; }
+.agent-icon.antigravity { background: #1e7e8c; color: #fff; }
 .mode-switch::before {
   content: "";
   position: absolute;
@@ -314,6 +315,13 @@ p {
 .account-status > strong {
   font-size: 14px;
 }
+.client-note > p {
+  margin: 2px 0 0;
+}
+.client-note code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+}
 .save-row {
   display: flex;
   gap: 12px;
@@ -402,6 +410,9 @@ input {
   scrollbar-width: thin;
 }
 @media (max-width: 650px) {
+  .agent-switch {
+    flex-wrap: wrap;
+  }
   header {
     padding: 18px;
   }

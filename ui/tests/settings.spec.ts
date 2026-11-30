@@ -37,6 +37,7 @@ async function fixture(page: Page) {
       draft: {
         codex: { agent: "codex", ...structuredClone(agent) },
         claude: { agent: "claude", ...structuredClone(agent) },
+        antigravity: { proxy_url: "" },
       },
       roots: {
         acs: "/example/acs",
@@ -220,6 +221,68 @@ test("mode and profile edits stay drafts; history repair is explicit", async ({
   await expect(page.getByRole("status")).toContainText("已修复 2 项");
   expect(await calls(page, "save")).toBe(0);
 });
+test("Antigravity is a peer client with proxy and launch only, sharing dirty and save flow", async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.getByRole("tab", { name: "Antigravity", exact: true }).click();
+  await expect(page.getByRole("tab", { name: "Antigravity", exact: true })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  // 不具备的能力不出现，无占位控件。
+  await expect(page.getByRole("tab", { name: "官方账号", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "自定义 API", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "添加", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "修复对话", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "安装客户端", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "检查更新", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "重新读取", exact: true })).toBeVisible();
+
+  // 编辑代理触发未保存状态，切换客户端不丢失，且阻止启动。
+  await page.getByLabel("HTTP 代理", { exact: true }).fill("http://127.0.0.1:7890");
+  await expect(page.getByText("有未保存修改", { exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: "Codex", exact: true }).click();
+  await expect(page.getByText("有未保存修改", { exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: "Antigravity", exact: true }).click();
+  await expect(page.getByLabel("HTTP 代理", { exact: true })).toHaveValue("http://127.0.0.1:7890");
+  await page.getByRole("button", { name: "启动", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("未保存修改");
+  expect(await calls(page, "launch")).toBe(0);
+
+  // 保存走同一套 save IPC，成功后不启动，再显式启动走同一套 launch IPC。
+  await page.getByRole("button", { name: "保存配置", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("已保存");
+  await expect(page.getByText("配置未修改", { exact: true })).toBeVisible();
+  const savedArgs = await page.evaluate(
+    () => (window as any).calls.find((c: any) => c.command === "save").args,
+  );
+  expect(savedArgs.agent).toBe("antigravity");
+  expect(savedArgs.draft.antigravity.proxy_url).toBe("http://127.0.0.1:7890");
+  expect(savedArgs.draft.codex.library.official_proxy_url).toBe("");
+
+  await page.evaluate(() => ((window as any).failLaunch = true));
+  await page.getByRole("button", { name: "启动", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("客户端未安装");
+  expect(await calls(page, "close")).toBe(0);
+
+  await page.evaluate(() => ((window as any).failLaunch = false));
+  await page.getByRole("button", { name: "启动", exact: true }).click();
+  const launchArgs = await page.evaluate(
+    () => (window as any).calls.filter((c: any) => c.command === "launch").at(-1).args,
+  );
+  expect(launchArgs.agent).toBe("antigravity");
+
+  // 清空代理后可正常保存。
+  await page.getByLabel("HTTP 代理", { exact: true }).fill("");
+  await page.getByRole("button", { name: "保存配置", exact: true }).click();
+  await expect(page.getByText("配置未修改", { exact: true })).toBeVisible();
+  const clearedArgs = await page.evaluate(
+    () => (window as any).calls.filter((c: any) => c.command === "save").at(-1).args,
+  );
+  expect(clearedArgs.draft.antigravity.proxy_url).toBe("");
+});
+
 test("settings fit desktop, compact window and large text in both themes", async ({
   page,
 }) => {
@@ -233,6 +296,7 @@ test("settings fit desktop, compact window and large text in both themes", async
     }
     for (const [width, height] of [[700, 720], [600, 620], [1000, 800]]) {
       await page.setViewportSize({ width, height });
+      await page.getByRole("tab", { name: "Codex", exact: true }).click();
       for (const mode of ["官方账号", "自定义 API"]) {
         await page.getByRole("tab", { name: mode, exact: true }).click();
         await expect(page.getByRole("tab", { name: mode, exact: true })).toHaveAttribute("aria-selected", "true");
@@ -250,7 +314,22 @@ test("settings fit desktop, compact window and large text in both themes", async
           animations: "disabled",
         });
       }
+      await page.getByRole("tab", { name: "官方账号", exact: true }).click();
+      await page.getByRole("tab", { name: "Antigravity", exact: true }).click();
+      await expect(page.getByRole("button", { name: "保存配置", exact: true })).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      const agBounds = await page.locator(".form").boundingBox();
+      expect(Math.round(agBounds!.width)).toBe(Math.min(width <= 650 ? width - 36 : width - 56, 720));
+      expect(Math.abs(agBounds!.x + agBounds!.width / 2 - width / 2)).toBeLessThan(1);
+      if (width === 700)
+        expect(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight)).toBe(true);
+      await page.screenshot({
+        path: `.impeccable/review/${width}-Antigravity${appearance === "dark" ? "-dark" : ""}.png`,
+        fullPage: true,
+        animations: "disabled",
+      });
     }
+    await page.getByRole("tab", { name: "Codex", exact: true }).click();
     // Contrast uses the browser's actual resolved theme, including control overrides.
     const ratios = await page.evaluate(() => {
       const luminance = (color: string) => {

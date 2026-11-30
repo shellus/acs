@@ -1,5 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-use acs_core::{Agent, Draft, Session, Store, View, WindowState};
+use acs_core::{Client, Draft, Session, Store, View, WindowState};
 use std::sync::Mutex;
 use tauri::{Emitter, Manager};
 
@@ -31,7 +31,7 @@ fn save(
     state: tauri::State<State>,
     revision: String,
     draft: Draft,
-    agent: Agent,
+    agent: Client,
 ) -> Result<View, String> {
     let mut guard = state
         .session
@@ -40,7 +40,7 @@ fn save(
     guard
         .as_mut()
         .ok_or("请先读取配置")?
-        .save_for(&revision, &draft, agent)
+        .save_client(&revision, &draft, agent)
         .map_err(|e| failure(&state, "保存配置", format!("{e:#}")))
 }
 #[tauri::command]
@@ -50,19 +50,20 @@ async fn launch(
     draft: Draft,
     agent: String,
 ) -> Result<(), String> {
-    let agent = agent.parse::<Agent>().map_err(|e| e.to_string())?;
+    let client = agent.parse::<Client>().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<State>();
         let guard = state
             .session
             .try_lock()
             .map_err(|_| "操作正在执行".to_string())?;
-        let settings = guard
+        let target = guard
             .as_ref()
             .ok_or("请先读取配置")?
-            .launch_settings_for(&revision, &draft, agent)
+            .launch_for(&revision, &draft, client)
             .map_err(|e| failure(&state, "启动校验", format!("{e:#}")))?;
-        acs_core::launch::launch_desktop(settings)
+        target
+            .launch_desktop()
             .map_err(|e| failure(&state, "启动客户端", format!("{e:#}")))?;
         app.exit(0);
         Ok(())
@@ -96,8 +97,8 @@ fn close(app: tauri::AppHandle) {
 }
 #[tauri::command]
 fn open_download(updates: bool, agent: String) -> Result<(), String> {
-    let agent = agent.parse::<Agent>().map_err(|e| e.to_string())?;
-    acs_core::launch::open_download(agent, updates).map_err(|e| format!("{e:#}"))
+    let client = agent.parse::<Client>().map_err(|e| e.to_string())?;
+    acs_core::launch::open_download_for(client, updates).map_err(|e| format!("{e:#}"))
 }
 
 /// 显示器可能在两次打开之间被拔掉或重新排列；窗口中心不落在任何显示器上时

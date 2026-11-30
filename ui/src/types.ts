@@ -1,5 +1,9 @@
 export type Mode = "official" | "custom";
 export type Agent = "codex" | "claude";
+export type Client = Agent | "antigravity";
+export interface AntigravityDraft {
+  proxy_url: string;
+}
 export interface Profile {
   id: string;
   name: string | null;
@@ -40,6 +44,7 @@ export interface AgentDraft {
 export interface Draft {
   codex: AgentDraft;
   claude: AgentDraft;
+  antigravity: AntigravityDraft;
 }
 export interface View {
   revision: string;

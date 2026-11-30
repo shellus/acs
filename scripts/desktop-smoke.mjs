@@ -106,6 +106,16 @@ try {
   assert.equal(JSON.parse(await readFile(join(fixture, 'claude-desktop', 'claude_desktop_config.json'), 'utf8')).deploymentMode, '3p');
   assert.equal(await readFile(join(fixture, 'codex', 'config.toml'), 'utf8'), codexConfig);
   assert.equal(await readFile(join(fixture, 'codex', 'auth.json'), 'utf8'), codexAuth);
+  // Antigravity 作为第三客户端独立保存代理，不改动 Codex 与 Claude 目标文件。
+  await page.getByRole('tab', {name:'Antigravity',exact:true}).click();
+  await page.getByText('配置未修改', {exact:true}).waitFor();
+  await page.getByLabel('HTTP 代理', {exact:true}).fill('http://127.0.0.1:7890');
+  await page.getByRole('button', {name:'保存配置',exact:true}).click();
+  await page.getByRole('status').filter({hasText:'已保存'}).waitFor();
+  assert.equal(JSON.parse(await readFile(join(fixture, 'acs', 'profiles.json'), 'utf8')).antigravity.proxy_url, 'http://127.0.0.1:7890');
+  assert.equal(await readFile(join(fixture, 'codex', 'config.toml'), 'utf8'), codexConfig);
+  assert.equal(await readFile(join(fixture, 'codex', 'auth.json'), 'utf8'), codexAuth);
+  assert.deepEqual(JSON.parse(await readFile(join(fixture, 'claude', 'settings.json'), 'utf8')), claudeSettings);
   await page.getByRole('tab', {name:'Codex',exact:true}).click();
   assert.equal(await page.getByLabel('API 地址', {exact:true}).inputValue(), 'https://api.example.com/v1');
   await page.getByText('配置未修改', {exact:true}).waitFor();

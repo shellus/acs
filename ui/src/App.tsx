@@ -1,6 +1,6 @@
 // Preserve the settings-first desktop workflow: client switch, mode tabs, profile fields,
 // tab-local save, and a separate bottom launch action. Temporary edits never leave this
-// window's memory, and both clients are edited from one draft.
+// window's memory, and all clients share one draft.
 import { useEffect, useId, useRef, useState } from "react";
 import {
   AlertDialog,
@@ -15,6 +15,7 @@ import { listen } from "@tauri-apps/api/event";
 import type {
   Agent,
   AgentDraft,
+  Client,
   Draft,
   Fields,
   Mode,
@@ -28,31 +29,45 @@ type Confirmation = {
   action: string;
   run: () => void;
 };
+type Capabilities = {
+  label: string;
+  icon: string;
+  profiles: boolean;
+  historyRepair: boolean;
+  downloadLinks: boolean;
+};
 const clone = <T,>(v: T): T => structuredClone(v);
 const same = (a: unknown, b: unknown): boolean =>
   JSON.stringify(a) === JSON.stringify(b);
-const LABEL: Record<Agent, string> = { codex: "Codex", claude: "Claude" };
-function blank(agent: Agent): AgentDraft {
-  return {
-    agent,
-    mode: "official",
-    library: {
-      official_accounts: [],
-      custom_providers: [],
-      selected_official: "",
-      selected_custom: "",
-      official_proxy_url: "",
-      official_model: "",
-      official_effort: "",
-    },
-    custom_fields: {},
-  };
-}
+const CLIENTS: readonly Client[] = ["codex", "claude", "antigravity"];
+const CAPABILITIES: Record<Client, Capabilities> = {
+  codex: {
+    label: "Codex",
+    icon: "✦",
+    profiles: true,
+    historyRepair: true,
+    downloadLinks: true,
+  },
+  claude: {
+    label: "Claude",
+    icon: "☁",
+    profiles: true,
+    historyRepair: false,
+    downloadLinks: true,
+  },
+  antigravity: {
+    label: "Antigravity",
+    icon: "◈",
+    profiles: false,
+    historyRepair: false,
+    downloadLinks: false,
+  },
+};
 
 export default function App() {
   const [saved, setSaved] = useState<View>();
   const [draft, setDraft] = useState<Draft>();
-  const [agent, setAgent] = useState<Agent>("codex");
+  const [client, setClient] = useState<Client>("codex");
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -61,9 +76,11 @@ export default function App() {
   const [theme, setTheme] = useState<"light" | "dark">(() =>
     matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light",
   );
-  // 两个客户端的草稿一起参与比较：切换客户端不算修改，也不丢另一个客户端的编辑。
+  // 全部客户端的草稿一起参与比较：切换客户端不算修改，也不丢其他客户端的编辑。
   const dirty = !!draft && !!saved && !same(draft, saved.draft);
   const closeRef = useRef<() => void>(() => {});
+  const caps = CAPABILITIES[client];
+  const agent: Agent | undefined = caps.profiles ? (client as Agent) : undefined;
   const perform = async (label: string, operation: () => Promise<void>) => {
     setBusy(label);
     setError("");
@@ -138,15 +155,19 @@ export default function App() {
     };
   }, []);
 
-  const edit = (change: (active: AgentDraft, draft: Draft) => void) => {
+  const editDraft = (change: (draft: Draft) => void) => {
     if (!draft || busy) return;
     const next = clone(draft);
-    change(next[agent], next);
+    change(next);
     setDraft(next);
     setMessage("");
     setError("");
   };
-  const active = draft?.[agent];
+  const edit = (change: (active: AgentDraft, draft: Draft) => void) => {
+    if (!agent) return;
+    editDraft((next) => change(next[agent], next));
+  };
+  const active = agent ? draft?.[agent] : undefined;
   const mode = active?.mode ?? "official";
   const collection =
     mode === "official" ? "official_accounts" : "custom_providers";
@@ -213,7 +234,7 @@ export default function App() {
         await invoke<View>("save", {
           revision: saved!.revision,
           draft,
-          agent,
+          agent: client,
         }),
       );
       setMessage("已保存配置；尚未启动客户端。");
@@ -224,7 +245,11 @@ export default function App() {
       return;
     }
     void perform("启动客户端", async () => {
-      await invoke("launch", { revision: saved!.revision, draft, agent });
+      await invoke("launch", {
+        revision: saved!.revision,
+        draft,
+        agent: client,
+      });
     });
   };
   const repair = () =>
@@ -259,7 +284,7 @@ export default function App() {
         <header>
           <div>
             <h1>连接设置</h1>
-            <p>管理 Codex 与 Claude 的官方账号和自定义 API，保存后再启动。</p>
+            <p>管理 Codex、Claude 与 Antigravity 的连接设置，保存后再启动。</p>
           </div>
           <Button
             className="theme-toggle"
@@ -278,25 +303,26 @@ export default function App() {
           </Button>
         </header>
         <section className="content" aria-busy={!!busy}>
-          {active ? (
+          {draft ? (
             <>
             <div className="agent-switch" role="tablist" aria-label="客户端">
-              {(["codex", "claude"] as const).map((name) => (
+              {CLIENTS.map((name) => (
                 <Button
                   key={name}
-                  variant={agent === name ? "solid" : "soft"}
+                  variant={client === name ? "solid" : "soft"}
                   disabled={!!busy}
                   role="tab"
-                  aria-selected={agent === name}
-                  onClick={() => setAgent(name)}
+                  aria-selected={client === name}
+                  onClick={() => setClient(name)}
                 >
                   <span className={`agent-icon ${name}`} aria-hidden="true">
-                    {name === "codex" ? "✦" : "☁"}
+                    {CAPABILITIES[name].icon}
                   </span>
-                  <span>{LABEL[name]}</span>
+                  <span>{CAPABILITIES[name].label}</span>
                 </Button>
               ))}
             </div>
+            {caps.profiles && active ? (
             <Tabs.Root
               value={mode}
               onValueChange={(value) =>
@@ -494,7 +520,7 @@ export default function App() {
                     {busy === "保存配置" ? "正在保存…" : "保存配置"}
                   </Button>
                   <span>{dirty ? "有未保存修改" : "配置未修改"}</span>
-                  {mode === "custom" && agent === "codex" && (
+                  {mode === "custom" && caps.historyRepair && (
                     <Button
                       variant="outline"
                       color="gray"
@@ -507,6 +533,43 @@ export default function App() {
                 </div>
               </Tabs.Content>
             </Tabs.Root>
+            ) : (
+              <div className="settings">
+                <div className="form">
+                  <Field
+                    label="HTTP 代理"
+                    value={draft.antigravity.proxy_url}
+                    placeholder="http://127.0.0.1:7890"
+                    hint="留空不注入代理；不修改系统代理，也不借用 Codex / Claude 代理。"
+                    disabled={!!busy}
+                    onChange={(v) =>
+                      editDraft((next) => {
+                        next.antigravity.proxy_url = v;
+                      })
+                    }
+                  />
+                  <div className="field wide client-note">
+                    <span>启动说明</span>
+                    <p>
+                      启动时同时注入 <code>--proxy-server</code> 与代理环境变量（<code>NO_PROXY</code> 自动覆盖本机回环）。
+                    </p>
+                    <p>
+                      若 Antigravity 已在运行，请先完全退出（含托盘或后台进程）后再点“启动”，否则代理设置不会生效。
+                    </p>
+                  </div>
+                </div>
+                <div className="save-row">
+                  <Button
+                    className="primary-action"
+                    onClick={() => void save()}
+                    disabled={!!busy}
+                  >
+                    {busy === "保存配置" ? "正在保存…" : "保存配置"}
+                  </Button>
+                  <span>{dirty ? "有未保存修改" : "配置未修改"}</span>
+                </div>
+              </div>
+            )}
             </>
           ) : (
             <p>{busy || "配置尚未载入。可点击“重新读取”重试。"}</p>
@@ -535,32 +598,42 @@ export default function App() {
         </section>
         <footer>
           <div className="utility">
-            <Button
-              size="1"
-              variant="ghost"
-              color="gray"
-              disabled={!!busy}
-              onClick={() =>
-                void perform("打开下载页面", async () => {
-                  await invoke("open_download", { updates: false, agent });
-                })
-              }
-            >
-              安装客户端
-            </Button>
-            <Button
-              size="1"
-              variant="ghost"
-              color="gray"
-              disabled={!!busy}
-              onClick={() =>
-                void perform("检查更新", async () => {
-                  await invoke("open_download", { updates: true, agent });
-                })
-              }
-            >
-              检查更新
-            </Button>
+            {caps.downloadLinks && (
+              <>
+                <Button
+                  size="1"
+                  variant="ghost"
+                  color="gray"
+                  disabled={!!busy}
+                  onClick={() =>
+                    void perform("打开下载页面", async () => {
+                      await invoke("open_download", {
+                        updates: false,
+                        agent: client,
+                      });
+                    })
+                  }
+                >
+                  安装客户端
+                </Button>
+                <Button
+                  size="1"
+                  variant="ghost"
+                  color="gray"
+                  disabled={!!busy}
+                  onClick={() =>
+                    void perform("检查更新", async () => {
+                      await invoke("open_download", {
+                        updates: true,
+                        agent: client,
+                      });
+                    })
+                  }
+                >
+                  检查更新
+                </Button>
+              </>
+            )}
             <Button
               size="1"
               variant="ghost"
