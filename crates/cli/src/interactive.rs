@@ -184,7 +184,7 @@ enum Effect {
 }
 struct App {
     session: Session,
-    agent: Agent,
+    client: Client,
     index: usize,
     filter: String,
     filtering: bool,
@@ -208,10 +208,10 @@ struct LoginPrompt {
     route: std::result::Result<acs_core::oauth::LoginRoute, String>,
 }
 impl App {
-    fn new(store: Store, agent: Agent, paths: acs_core::environment::Paths) -> Result<Self> {
+    fn new(store: Store, client: Client, paths: acs_core::environment::Paths) -> Result<Self> {
         let mut app = Self {
             session: Session::open(store)?,
-            agent,
+            client,
             index: 0,
             filter: String::new(),
             filtering: false,
@@ -231,7 +231,10 @@ impl App {
         Ok(app)
     }
     fn rows(&self) -> Vec<(Mode, acs_core::config::Profile)> {
-        let d = self.session.original.agent(self.agent);
+        let Some(agent) = self.client.as_agent() else {
+            return Vec::new();
+        };
+        let d = self.session.original.agent(agent);
         [Mode::Official, Mode::Custom]
             .into_iter()
             .flat_map(|m| {
@@ -257,7 +260,11 @@ impl App {
         self.rows().get(self.index).cloned()
     }
     fn focus_current(&mut self) {
-        let d = self.session.original.agent(self.agent);
+        let Some(agent) = self.client.as_agent() else {
+            self.index = 0;
+            return;
+        };
+        let d = self.session.original.agent(agent);
         self.index = self
             .rows()
             .iter()
@@ -278,7 +285,7 @@ impl App {
     }
     fn save(&mut self, d: &Draft) -> Result<()> {
         self.session
-            .save_for(&self.session.view().revision, d, self.agent)?;
+            .save_client(&self.session.view().revision, d, self.client)?;
         Ok(())
     }
     fn reload(&mut self) -> Result<()> {
@@ -287,9 +294,36 @@ impl App {
         Ok(())
     }
     fn begin(&mut self, kind: FormKind) -> Result<()> {
-        let d = self.session.original.agent(self.agent);
+        if matches!(kind, FormKind::Proxy) {
+            let label = if self.client.capabilities().profiles {
+                "官方 HTTP 代理"
+            } else {
+                "HTTP 代理"
+            };
+            let inputs = vec![Input::new(
+                label,
+                self.session.original.client_proxy(self.client).to_owned(),
+            )];
+            self.form = Some(Form {
+                kind,
+                mode: Mode::Official,
+                original: inputs.iter().map(|i| i.value.clone()).collect(),
+                inputs,
+                focus: 0,
+                error: String::new(),
+            });
+            self.detail_scroll = 0;
+            return Ok(());
+        }
+        let Some(agent) = self.client.as_agent() else {
+            bail!(
+                "{} 当前仅支持代理配置（p）与桌面启动（s）",
+                self.client.label()
+            );
+        };
+        let d = self.session.original.agent(agent);
         let mut mode = Mode::Custom;
-        let mut fields = CustomFields::blank(self.agent);
+        let mut fields = CustomFields::blank(agent);
         let mut name = String::new();
         if let Some((m, p)) = self.selected() {
             mode = m;
@@ -299,17 +333,14 @@ impl App {
             }
         }
         let inputs = match &kind {
-            FormKind::Proxy => vec![Input::new(
-                "官方 HTTP 代理",
-                d.library.official_proxy_url.clone().unwrap_or_default(),
-            )],
+            FormKind::Proxy => unreachable!(),
             FormKind::Rename(_, _) => vec![Input::new("名称", name)],
             FormKind::Custom(_) => custom_inputs(name, fields),
             FormKind::New(copy) => {
                 if copy.is_none() {
                     mode = Mode::Official;
                     name = String::new();
-                    fields = CustomFields::blank(self.agent);
+                    fields = CustomFields::blank(agent);
                 } else {
                     name.push_str(" 副本");
                 }
@@ -429,16 +460,25 @@ impl App {
     fn save_form(&mut self) -> Result<()> {
         let f = self.form.as_ref().context("表单不存在")?;
         let mut draft = self.session.original.clone();
-        let d = draft.agent_mut(self.agent);
         let mut created_official = None;
         match &f.kind {
-            FormKind::Proxy => d.library.official_proxy_url = Some(f.get(0)),
-            FormKind::Rename(id, m) => d.rename(*m, id, &f.get(0))?,
+            FormKind::Proxy => draft.set_client_proxy(self.client, f.get(0)),
+            FormKind::Rename(id, m) => {
+                let agent = self.client.as_agent().context("当前客户端不支持配置改名")?;
+                draft.agent_mut(agent).rename(*m, id, &f.get(0))?;
+            }
             FormKind::Custom(id) => {
+                let agent = self
+                    .client
+                    .as_agent()
+                    .context("当前客户端不支持自定义 API 配置")?;
+                let d = draft.agent_mut(agent);
                 d.rename(Mode::Custom, id, &f.get(0))?;
                 d.custom_fields.insert(id.clone(), fields_from(f, 0));
             }
             FormKind::New(copy) => {
+                let agent = self.client.as_agent().context("当前客户端不支持新增配置")?;
+                let d = draft.agent_mut(agent);
                 let id = d.add(
                     f.mode,
                     &f.get(0),
@@ -461,26 +501,13 @@ impl App {
         self.message = "已保存配置；未启动客户端".into();
         if let Some(id) = created_official {
             self.filter.clear();
-            if self.agent == Agent::Codex {
+            if self.client.capabilities().oauth_login {
                 self.ask_login(id);
             } else {
                 self.message = "已保存 Claude 官方账号；请启动 Claude 客户端完成登录".into();
             }
         }
-        self.index = self
-            .rows()
-            .iter()
-            .position(|(m, p)| {
-                self.session.original.agent(self.agent).mode == *m
-                    && self
-                        .session
-                        .original
-                        .agent(self.agent)
-                        .library
-                        .selection(*m)
-                        == p.id
-            })
-            .unwrap_or(0);
+        self.focus_current();
         Ok(())
     }
     fn key(&mut self, k: KeyEvent) -> Effect {
@@ -505,13 +532,13 @@ impl App {
                 match k.code {
                     KeyCode::Tab | KeyCode::Right => {
                         self.environment_open = false;
-                        self.agent = Agent::Codex;
+                        self.client = Client::Codex;
                         self.focus_current();
                         return Effect::None;
                     }
                     KeyCode::BackTab | KeyCode::Left => {
                         self.environment_open = false;
-                        self.agent = Agent::Claude;
+                        self.client = Client::Antigravity;
                         self.focus_current();
                         return Effect::None;
                     }
@@ -576,10 +603,18 @@ impl App {
                 return Effect::None;
             }
             if matches!(c, Confirm::Launch) {
-                let desktop = k.code == KeyCode::Char('2') && !cfg!(target_os = "linux");
-                if desktop || k.code == KeyCode::Char('1') || k.code == KeyCode::Enter {
-                    self.confirm = None;
-                    return Effect::Launch(desktop);
+                let caps = self.client.capabilities();
+                if !caps.cli_launch && caps.desktop_launch {
+                    if matches!(k.code, KeyCode::Enter | KeyCode::Char('y' | '1' | '2')) {
+                        self.confirm = None;
+                        return Effect::Launch(true);
+                    }
+                } else {
+                    let desktop = k.code == KeyCode::Char('2') && !cfg!(target_os = "linux");
+                    if desktop || k.code == KeyCode::Char('1') || k.code == KeyCode::Enter {
+                        self.confirm = None;
+                        return Effect::Launch(desktop);
+                    }
                 }
             } else if k.code == KeyCode::Char('y') {
                 self.confirm = None;
@@ -590,13 +625,15 @@ impl App {
                     }
                     Confirm::Repair => return Effect::Repair,
                     Confirm::Delete(id, m) => {
-                        let mut d = self.session.original.clone();
-                        let r = d
-                            .agent_mut(self.agent)
-                            .delete(m, &id)
-                            .and_then(|_| self.save(&d));
-                        self.result(r, "已删除并保存");
-                        self.index = self.index.min(self.rows().len().saturating_sub(1));
+                        if let Some(agent) = self.client.as_agent() {
+                            let mut d = self.session.original.clone();
+                            let r = d
+                                .agent_mut(agent)
+                                .delete(m, &id)
+                                .and_then(|_| self.save(&d));
+                            self.result(r, "已删除并保存");
+                            self.index = self.index.min(self.rows().len().saturating_sub(1));
+                        }
                     }
                     Confirm::Launch => {}
                 }
@@ -663,16 +700,18 @@ impl App {
             }
             KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab => {
                 let forward = matches!(k.code, KeyCode::Right | KeyCode::Tab);
-                if (forward && self.agent == Agent::Claude)
-                    || (!forward && self.agent == Agent::Codex)
-                {
+                let position = Client::ALL
+                    .iter()
+                    .position(|c| *c == self.client)
+                    .unwrap_or(0);
+                if (forward && position + 1 == Client::ALL.len()) || (!forward && position == 0) {
                     self.environment_open = true;
                     return Effect::EnvRefresh;
                 }
-                self.agent = if self.agent == Agent::Codex {
-                    Agent::Claude
+                self.client = if forward {
+                    Client::ALL[position + 1]
                 } else {
-                    Agent::Codex
+                    Client::ALL[position - 1]
                 };
                 self.index = 0;
                 self.filter.clear();
@@ -682,8 +721,18 @@ impl App {
             KeyCode::PageDown => self.detail_scroll = self.detail_scroll.saturating_add(5),
             KeyCode::PageUp => self.detail_scroll = self.detail_scroll.saturating_sub(5),
             KeyCode::Char('/') => {
-                self.filtering = true;
-                self.filter.clear();
+                if !self.client.capabilities().profiles {
+                    self.result(
+                        Err(anyhow::anyhow!(
+                            "{} 当前仅支持代理配置（p）与桌面启动（s）",
+                            self.client.label()
+                        )),
+                        "",
+                    );
+                } else {
+                    self.filtering = true;
+                    self.filter.clear();
+                }
             }
             KeyCode::Char('?') => self.help = true,
             KeyCode::Char('n') => {
@@ -693,20 +742,55 @@ impl App {
             }
             KeyCode::Char('p') => {
                 let r = self.begin(FormKind::Proxy);
-                self.result(r, "编辑官方代理 · F2 保存");
+                let hint = if self.client.capabilities().profiles {
+                    "编辑官方代理 · F2 保存"
+                } else {
+                    "编辑代理 · F2 保存"
+                };
+                self.result(r, hint);
             }
             KeyCode::Char('s') => self.confirm = Some(Confirm::Launch),
-            KeyCode::Char('h') => self.confirm = Some(Confirm::Repair),
+            KeyCode::Char('h') => {
+                if !self.client.capabilities().profiles {
+                    self.result(
+                        Err(anyhow::anyhow!(
+                            "{} 不支持历史对话修复；仅 Codex 支持",
+                            self.client.label()
+                        )),
+                        "",
+                    );
+                } else {
+                    self.confirm = Some(Confirm::Repair);
+                }
+            }
             KeyCode::Char('R') => {
                 let r = self.reload();
                 self.result(r, "已重新读取配置");
             }
             _ => {
-                if let Some((m, p)) = self.selected() {
+                if !self.client.capabilities().profiles {
+                    match k.code {
+                        KeyCode::Enter | KeyCode::Char('e') => {
+                            let r = self.begin(FormKind::Proxy);
+                            self.result(r, "编辑代理 · F2 保存");
+                        }
+                        KeyCode::Char('c' | 'r' | 'd' | 'l') => {
+                            self.result(
+                                Err(anyhow::anyhow!(
+                                    "{} 当前仅支持代理配置（p）与桌面启动（s）",
+                                    self.client.label()
+                                )),
+                                "",
+                            );
+                        }
+                        _ => {}
+                    }
+                } else if let Some((m, p)) = self.selected() {
+                    let agent = self.client.as_agent().expect("支持配置的客户端必为 Agent");
                     match k.code {
                         KeyCode::Enter => {
                             let mut draft = self.session.original.clone();
-                            let d = draft.agent_mut(self.agent);
+                            let d = draft.agent_mut(agent);
                             d.mode = m;
                             d.library.select(m, p.id);
                             let r = self.save(&draft);
@@ -731,7 +815,7 @@ impl App {
                         }
                         KeyCode::Char('d') => self.confirm = Some(Confirm::Delete(p.id, m)),
                         KeyCode::Char('l') => {
-                            if self.agent == Agent::Codex && m == Mode::Official {
+                            if self.client.capabilities().oauth_login && m == Mode::Official {
                                 self.ask_login(p.id);
                             } else {
                                 self.result(
@@ -776,7 +860,7 @@ fn fields_from(f: &Form, o: usize) -> CustomFields {
 }
 pub fn menu(
     store: Store,
-    selected: Option<AgentArg>,
+    selected: Option<ClientArg>,
     root: Option<&std::path::Path>,
 ) -> Result<()> {
     run_tui(store, selected, None, root)
@@ -784,7 +868,7 @@ pub fn menu(
 pub fn dispatch(
     store: Store,
     action: Action,
-    selected: Option<AgentArg>,
+    selected: Option<ClientArg>,
     root: Option<&std::path::Path>,
 ) -> Result<()> {
     let tui = match &action {
@@ -807,7 +891,7 @@ pub fn dispatch(
 }
 fn run_tui(
     store: Store,
-    selected: Option<AgentArg>,
+    selected: Option<ClientArg>,
     initial: Option<Action>,
     root: Option<&std::path::Path>,
 ) -> Result<()> {
@@ -817,7 +901,7 @@ fn run_tui(
     };
     let mut app = App::new(
         store.clone(),
-        selected.map(Into::into).unwrap_or(Agent::Codex),
+        selected.map(Into::into).unwrap_or(Client::Codex),
         paths,
     )?;
     match initial {
@@ -829,7 +913,7 @@ fn run_tui(
             fields,
         }) => {
             if let Some(a) = agent {
-                app.agent = a.into();
+                app.client = a.into();
             }
             app.begin(FormKind::New(copy))?;
             let form = app.form.as_mut().unwrap();
@@ -847,7 +931,7 @@ fn run_tui(
             target: Some(q), ..
         }) => {
             let (a, m, id) = locate(&app.session.original, &q)?;
-            app.agent = a;
+            app.client = a.into();
             app.index = app.rows().iter().position(|(_, p)| p.id == id).unwrap_or(0);
             app.begin(if m == Mode::Custom {
                 FormKind::Custom(id)
@@ -925,23 +1009,26 @@ fn run_tui(
             }
             Effect::Launch(desktop) => {
                 let r = (|| -> Result<_> {
-                    let settings = app.session.launch_settings_for(
+                    let launch = app.session.launch_for(
                         &app.session.view().revision,
                         &app.session.original,
-                        app.agent,
+                        app.client,
                     )?;
                     let exe = if desktop {
-                        acs_core::launch::desktop_executable(app.agent)?
+                        acs_core::launch::desktop_executable_for(app.client)?
                     } else {
-                        acs_core::launch::cli_executable(app.agent)
+                        acs_core::launch::cli_executable(
+                            app.client.as_agent().context("当前客户端不支持 CLI 启动")?,
+                        )
                     };
-                    settings.plan(exe, desktop, Vec::new())
+                    let plan = launch.plan(exe, desktop, Vec::new())?;
+                    Ok((launch, plan))
                 })();
                 match r {
-                    Ok(plan) => {
+                    Ok((launch, plan)) => {
                         drop(guard.take());
                         let r = if desktop {
-                            plan.spawn_desktop().map(|_| 0)
+                            launch.spawn_desktop(&plan).map(|_| 0)
                         } else {
                             plan.spawn()
                                 .and_then(|mut p| Ok(p.wait()?.code().unwrap_or(1)))
@@ -1003,7 +1090,7 @@ mod tests {
         s.save(&s.view().revision, &d).unwrap();
         let mut app = App::new(
             store,
-            Agent::Codex,
+            Client::Codex,
             acs_core::environment::Paths::under(dir.path()),
         )
         .unwrap();
@@ -1044,7 +1131,9 @@ mod tests {
         key(&mut app, KeyCode::Esc);
         assert!(app.form.is_none() && app.confirm.is_none());
         key(&mut app, KeyCode::Tab);
-        assert_eq!(app.agent, Agent::Claude);
+        assert_eq!(app.client, Client::Claude);
+        key(&mut app, KeyCode::Tab);
+        assert_eq!(app.client, Client::Antigravity);
         assert_eq!(app.session.store.snapshot().unwrap(), before);
         assert_eq!(
             app.key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
@@ -1101,10 +1190,56 @@ mod tests {
         assert_eq!(i.value, "中日文");
     }
     #[test]
+    fn antigravity_tui_edits_proxy_confirms_desktop_launch_and_rejects_unsupported_actions() {
+        let (_dir, mut app) = fixture();
+        let codex_config =
+            std::fs::read(app.session.store.roots.codex.join("config.toml")).unwrap();
+        key(&mut app, KeyCode::Tab);
+        key(&mut app, KeyCode::Tab);
+        assert_eq!(app.client, Client::Antigravity);
+        for (w, h) in [(120, 32), (80, 24), (60, 20), (20, 8)] {
+            let g = grid(&app, w, h);
+            if w >= 60 {
+                assert!(g.contains("Antigravity"), "{w}x{h}:\n{g}");
+            }
+        }
+        // 不支持的操作报错且不改动其他客户端。
+        key(&mut app, KeyCode::Char('n'));
+        assert!(app.form.is_none() && app.error);
+        key(&mut app, KeyCode::Char('h'));
+        assert!(app.confirm.is_none() && app.error);
+        // 编辑并保存 Antigravity 代理。
+        key(&mut app, KeyCode::Char('p'));
+        assert!(app.form.is_some());
+        for c in "http://127.0.0.1:7890".chars() {
+            key(&mut app, KeyCode::Char(c));
+        }
+        key(&mut app, KeyCode::F(2));
+        assert!(app.form.is_none() && !app.error);
+        assert_eq!(
+            app.session.original.client_proxy(Client::Antigravity),
+            "http://127.0.0.1:7890"
+        );
+        assert_eq!(
+            std::fs::read(app.session.store.roots.codex.join("config.toml")).unwrap(),
+            codex_config
+        );
+        // 启动确认只走桌面版。
+        key(&mut app, KeyCode::Char('s'));
+        assert!(grid(&app, 80, 24).contains("Antigravity 桌面版"));
+        assert_eq!(key(&mut app, KeyCode::Enter), Effect::Launch(true));
+        // Tab 切到环境页，Shift+Tab 回到 Antigravity。
+        assert_eq!(key(&mut app, KeyCode::Tab), Effect::EnvRefresh);
+        assert!(app.environment_open);
+        app.environment.state = environment::State::Ready;
+        key(&mut app, KeyCode::BackTab);
+        assert!(!app.environment_open && app.client == Client::Antigravity);
+    }
+    #[test]
     fn new_official_account_offers_proxy_and_login_while_claude_explains_client_login() {
         for agent in Agent::ALL {
             let (_dir, mut app) = fixture();
-            app.agent = agent;
+            app.client = agent.into();
             key(&mut app, KeyCode::Char('n'));
             assert!(app.type_picker);
             for code in [
@@ -1213,10 +1348,10 @@ mod tests {
         keys.push(release);
         keys
     }
-    fn state(base: &App, kind: usize, agent: Agent) -> App {
+    fn state(base: &App, kind: usize, client: Client) -> App {
         let mut app = App::new(
             base.session.store.clone(),
-            agent,
+            client,
             base.environment.paths.clone(),
         )
         .unwrap();
@@ -1227,10 +1362,7 @@ mod tests {
         let official = rows
             .iter()
             .find(|(m, _)| *m == Mode::Official)
-            .unwrap()
-            .1
-            .id
-            .clone();
+            .map(|(_, p)| p.id.clone());
         match kind {
             0 => {}
             1 => {
@@ -1261,16 +1393,24 @@ mod tests {
             7 => {
                 key(&mut app, KeyCode::Char('/'));
             }
-            8 => app.confirm = Some(Confirm::Delete(official, Mode::Official)),
+            8 => {
+                if let Some(id) = official {
+                    app.confirm = Some(Confirm::Delete(id, Mode::Official));
+                }
+            }
             9 => {
-                key(&mut app, KeyCode::Char('r'));
+                if client.capabilities().profiles {
+                    key(&mut app, KeyCode::Char('r'));
+                } else {
+                    key(&mut app, KeyCode::Char('p'));
+                }
                 key(&mut app, KeyCode::Char('中'));
                 key(&mut app, KeyCode::Esc);
             }
             10 => app.confirm = Some(Confirm::Repair),
             11 => app.confirm = Some(Confirm::Launch),
             12 | 13 => {
-                app.agent = Agent::Codex;
+                app.client = Client::Codex;
                 app.ask_login(
                     base.session.original.codex.library.official_accounts[0]
                         .id
@@ -1299,18 +1439,26 @@ mod tests {
         // Synthetic route keeps broad state/render tests independent of platform proxy APIs.
         base.session.original.codex.library.official_proxy_url =
             Some("http://proxy.example.test:8080".into());
+        base.session
+            .original
+            .set_client_proxy(Client::Antigravity, "http://proxy.example.test:7890".into());
         let keys = keys();
         let sizes = [(120, 32), (80, 24), (60, 20), (20, 8), (1, 1), (0, 0)];
-        for agent in Agent::ALL {
-            for kind in 0..25 {
+        for client in Client::ALL {
+            let kinds: Vec<usize> = if client.capabilities().profiles {
+                (0..25).collect()
+            } else {
+                vec![0, 6, 9, 11, 14]
+            };
+            for kind in kinds {
                 for (i, key) in keys.iter().enumerate() {
-                    let mut app = state(&base, kind, agent);
+                    let mut app = state(&base, kind, client);
                     let _ = app.key(*key);
                     let (w, h) = sizes[i % sizes.len()];
                     render_checked(&app, w, h);
                 }
                 for seed in 1..=4u64 {
-                    let mut app = state(&base, kind, agent);
+                    let mut app = state(&base, kind, client);
                     let mut rng = seed * 701 + kind as u64;
                     for step in 0..96 {
                         rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);

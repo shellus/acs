@@ -1,4 +1,4 @@
-use acs_core::{Agent, Draft, Mode};
+use acs_core::{Client, Draft, Mode};
 use std::io::{self, IsTerminal};
 use unicode_width::UnicodeWidthStr;
 
@@ -12,12 +12,33 @@ fn cell(s: &str) -> String {
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect()
 }
-pub fn rows(draft: &Draft, only: Option<Agent>) -> Vec<Row> {
+pub fn rows(draft: &Draft, only: Option<Client>) -> Vec<Row> {
     let mut rows = Vec::new();
-    for agent in Agent::ALL {
-        if only.is_some_and(|a| a != agent) {
+    for client in Client::ALL {
+        if only.is_some_and(|c| c != client) {
             continue;
         }
+        let Some(agent) = client.as_agent() else {
+            let proxy = draft.client_proxy(client);
+            let proxy = if proxy.is_empty() { "直连" } else { proxy };
+            rows.push(Row {
+                current: true,
+                cells: [
+                    client.label(),
+                    "*",
+                    "-",
+                    "桌面启动",
+                    "仅代理",
+                    "代理与桌面启动",
+                    "-",
+                    proxy,
+                ]
+                .into_iter()
+                .map(cell)
+                .collect(),
+            });
+            continue;
+        };
         let d = draft.agent(agent);
         for mode in [Mode::Official, Mode::Custom] {
             for p in d.library.profiles(mode) {
@@ -50,7 +71,7 @@ pub fn rows(draft: &Draft, only: Option<Agent>) -> Vec<Row> {
                 rows.push(Row {
                     current,
                     cells: vec![
-                        agent.label().into(),
+                        client.label().into(),
                         if current { "*".into() } else { "".into() },
                         p.id.clone(),
                         p.name.as_deref().unwrap_or("未命名配置").into(),
@@ -105,7 +126,7 @@ pub fn aligned(rows: &[Row]) -> (String, Vec<String>) {
             .collect(),
     )
 }
-pub fn list(draft: &Draft, only: Option<Agent>) {
+pub fn list(draft: &Draft, only: Option<Client>) {
     let rows = rows(draft, only);
     let (header, lines) = aligned(&rows);
     println!("{header}");

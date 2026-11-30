@@ -181,7 +181,7 @@ fn every_environment_state_renders_wide_80_and_narrow_with_full_scrollable_conte
         for (width, height) in [(120, 32), (80, 24), (40, 20)] {
             let mut app = App::new(
                 base.session.store.clone(),
-                Agent::Codex,
+                Client::Codex,
                 base.environment.paths.clone(),
             )
             .unwrap();

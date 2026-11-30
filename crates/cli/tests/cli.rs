@@ -683,3 +683,170 @@ fn cli_version_and_update_usage_do_not_read_accounts_or_access_network() {
     assert_eq!(report.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&report.stdout).contains("修复"));
 }
+
+#[test]
+fn antigravity_cli_supports_proxy_listing_and_desktop_run_and_rejects_unsupported_actions() {
+    let dir = tempfile::tempdir().unwrap();
+    // 兼容现有无 antigravity 字段的 profiles.json。
+    fs::create_dir_all(dir.path().join("acs")).unwrap();
+    fs::write(
+        dir.path().join("acs/profiles.json"),
+        r#"{"codex":{},"claude":{}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&ok(dir.path(), &["--agent", "antigravity", "proxy"])).trim(),
+        ""
+    );
+    let ls_empty =
+        String::from_utf8_lossy(&ok(dir.path(), &["ls", "--agent", "antigravity"])).into_owned();
+    assert!(
+        ls_empty.contains("Antigravity") && ls_empty.contains("直连"),
+        "{ls_empty}"
+    );
+
+    // 独立保存代理，不触碰 Codex/Claude 目标文件。
+    ok(
+        dir.path(),
+        &["--agent", "antigravity", "proxy", "http://127.0.0.1:7890/"],
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&ok(dir.path(), &["--agent", "antigravity", "proxy"])).trim(),
+        "http://127.0.0.1:7890"
+    );
+    assert!(!dir.path().join("codex/config.toml").exists());
+    assert!(!dir.path().join("codex/.env").exists());
+    assert!(!dir.path().join("claude/settings.json").exists());
+    let ls_proxy =
+        String::from_utf8_lossy(&ok(dir.path(), &["ls", "--agent", "antigravity"])).into_owned();
+    assert!(ls_proxy.contains("http://127.0.0.1:7890"), "{ls_proxy}");
+
+    // 非法代理拒绝并不破坏已保存配置。
+    assert!(!acs(
+        dir.path(),
+        &["--agent", "antigravity", "proxy", "ftp://127.0.0.1:7890"]
+    )
+    .status
+    .success());
+    assert_eq!(
+        String::from_utf8_lossy(&ok(dir.path(), &["--agent", "antigravity", "proxy"])).trim(),
+        "http://127.0.0.1:7890"
+    );
+
+    // run --dry-run（带或不带 --desktop）均生成带 --proxy-server 与代理变量的桌面启动计划。
+    for extra in [&[][..], &["--desktop"][..]] {
+        let mut args = vec![
+            "--agent",
+            "antigravity",
+            "run",
+            "--executable",
+            "example-ag",
+            "--dry-run",
+        ];
+        args.extend_from_slice(extra);
+        let plan: serde_json::Value = serde_json::from_slice(&ok(dir.path(), &args)).unwrap();
+        assert_eq!(
+            plan["args"],
+            serde_json::json!(["--proxy-server=http://127.0.0.1:7890"])
+        );
+        let env = plan["env"].as_array().unwrap();
+        assert!(env
+            .iter()
+            .any(|p| p == &serde_json::json!(["HTTP_PROXY", "http://127.0.0.1:7890"])));
+        assert!(env
+            .iter()
+            .any(|p| p == &serde_json::json!(["HTTPS_PROXY", "http://127.0.0.1:7890"])));
+        assert!(env
+            .iter()
+            .any(|p| p == &serde_json::json!(["NO_PROXY", "localhost,127.0.0.1,::1"])));
+    }
+
+    // 缺少可执行文件时给出明确错误。
+    let missing = dir.path().join("missing-antigravity.exe");
+    let missing_out = acs(
+        dir.path(),
+        &[
+            "--agent",
+            "antigravity",
+            "run",
+            "--executable",
+            missing.to_str().unwrap(),
+        ],
+    );
+    assert!(!missing_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing_out.stderr).contains("未找到"),
+        "{}",
+        String::from_utf8_lossy(&missing_out.stderr)
+    );
+
+    // 清空代理后两者都不注入，且不借用 Codex / Claude 的代理。
+    ok(dir.path(), &["add", "codex", "official", "example codex"]);
+    ok(dir.path(), &["proxy", "http://127.0.0.1:8888"]);
+    ok(dir.path(), &["--agent", "antigravity", "proxy", ""]);
+    let empty_plan: serde_json::Value = serde_json::from_slice(&ok(
+        dir.path(),
+        &[
+            "--agent",
+            "antigravity",
+            "run",
+            "--executable",
+            "example-ag",
+            "--dry-run",
+        ],
+    ))
+    .unwrap();
+    assert_eq!(empty_plan["args"], serde_json::json!([]));
+    assert_eq!(empty_plan["env"], serde_json::json!([]));
+
+    // 不支持的命令明确报错，不得静默成功或落到 Codex / Claude。
+    let codex_config = fs::read(dir.path().join("codex/config.toml")).unwrap();
+    let bundle = dir.path().join("example-bundle.json");
+    for args in [
+        vec!["add", "antigravity", "official", "example"],
+        vec!["add", "antigravity"],
+        vec!["--agent", "antigravity", "edit", "example codex"],
+        vec!["--agent", "antigravity", "use", "example codex"],
+        vec!["--agent", "antigravity", "mv", "example codex", "renamed"],
+        vec!["--agent", "antigravity", "rm", "example codex", "--yes"],
+        vec!["--agent", "antigravity", "login", "example codex"],
+        vec!["--agent", "antigravity", "repair", "--yes"],
+        vec![
+            "--agent",
+            "antigravity",
+            "export-custom",
+            bundle.to_str().unwrap(),
+        ],
+        vec![
+            "--agent",
+            "antigravity",
+            "import-custom",
+            bundle.to_str().unwrap(),
+        ],
+    ] {
+        let out = acs(dir.path(), &args);
+        assert!(!out.status.success(), "expected failure for {args:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("Antigravity"), "{args:?}: {err}");
+    }
+    assert_eq!(
+        fs::read(dir.path().join("codex/config.toml")).unwrap(),
+        codex_config
+    );
+
+    // 环境与 npm 管理继续拒绝 antigravity。
+    for args in [
+        vec![
+            "env",
+            "configure",
+            "--profile",
+            "default",
+            "--agents",
+            "antigravity",
+        ],
+        vec!["agent", "status", "antigravity"],
+        vec!["--agent", "antigravity", "env", "source", "show"],
+    ] {
+        assert_eq!(acs(dir.path(), &args).status.code(), Some(2), "{args:?}");
+    }
+}

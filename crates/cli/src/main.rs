@@ -1,7 +1,7 @@
 mod display;
 mod environment;
 mod interactive;
-use acs_core::{Agent, CustomFields, Draft, Mode, Roots, Session, Store};
+use acs_core::{Agent, Client, CustomFields, Draft, Mode, Roots, Session, Store};
 use anyhow::{bail, Context, Result};
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use std::{
@@ -12,28 +12,30 @@ use std::{
 #[derive(Parser)]
 #[command(
     version,
-    about = "管理 Codex 与 Claude 的配置与登录；无参进入全屏 TUI，显式启动客户端"
+    about = "管理 Codex、Claude 与 Antigravity 的连接与启动；无参进入全屏 TUI，显式启动客户端"
 )]
 struct Cli {
     /// 把全部配置根目录放到该目录下，用于隔离测试
     #[arg(long, global = true)]
     root: Option<PathBuf>,
-    /// 客户端；run 与 proxy 使用，ls 用它过滤
+    /// 客户端；run、proxy 与 TUI 使用，ls 用它过滤
     #[arg(long, value_enum, global = true)]
-    agent: Option<AgentArg>,
+    agent: Option<ClientArg>,
     #[command(subcommand)]
     command: Option<Action>,
 }
-#[derive(Clone, Copy, ValueEnum)]
-enum AgentArg {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum ClientArg {
     Codex,
     Claude,
+    Antigravity,
 }
-impl From<AgentArg> for Agent {
-    fn from(value: AgentArg) -> Self {
+impl From<ClientArg> for Client {
+    fn from(value: ClientArg) -> Self {
         match value {
-            AgentArg::Codex => Agent::Codex,
-            AgentArg::Claude => Agent::Claude,
+            ClientArg::Codex => Client::Codex,
+            ClientArg::Claude => Client::Claude,
+            ClientArg::Antigravity => Client::Antigravity,
         }
     }
 }
@@ -115,7 +117,7 @@ enum Action {
         #[command(subcommand)]
         command: environment::Command,
     },
-    /// 列出两个客户端的全部配置；无参且连接终端时进入菜单
+    /// 列出全部客户端配置与代理状态；无参且连接终端时进入 TUI
     #[command(alias = "list")]
     Ls,
     /// 输出完整编辑草稿（包含凭据），可配合 apply 使用
@@ -129,7 +131,7 @@ enum Action {
     /// 新增配置并保存；不启动
     Add {
         #[arg(value_enum)]
-        agent: Option<AgentArg>,
+        agent: Option<ClientArg>,
         #[arg(value_enum)]
         kind: Option<Kind>,
         name: Option<String>,
@@ -157,14 +159,14 @@ enum Action {
     },
     /// Codex 官方账号通过粘贴浏览器回调 URL 登录，成功后设为当前
     Login { target: String },
-    /// 设置当前客户端官方账号共用的代理；空字符串禁用；不带参数只显示。自定义 API 用 edit --proxy
+    /// 设置客户端代理（Codex/Claude 官方代理或 Antigravity 启动代理）；空字符串禁用；不带参数只显示
     Proxy { url: Option<String> },
     /// 修复 Codex 历史对话的 provider ID；先备份
     Repair {
         #[arg(short, long)]
         yes: bool,
     },
-    /// 启动已保存配置；--agent 选择客户端，默认启动 CLI
+    /// 启动已保存配置；--agent 选择客户端（Codex/Claude 默认 CLI，Antigravity 启动桌面版）
     Run {
         /// 启动桌面客户端
         #[arg(short, long)]
@@ -253,8 +255,65 @@ fn locate(draft: &Draft, query: &str) -> Result<(Agent, Mode, String)> {
     bail!("找不到配置 {query}")
 }
 
+fn check_client_capability(action: &Action, selected: Option<ClientArg>) -> Result<()> {
+    let client = selected.map(Client::from);
+    match action {
+        Action::Add { agent, .. } => {
+            if let Some(c) = agent.or(selected).map(Client::from) {
+                if !c.capabilities().profiles {
+                    bail!(
+                        "{} 当前仅支持代理配置与桌面启动，不支持添加账号或 API 配置；请使用 acs --agent {} proxy 设置代理",
+                        c.label(),
+                        c.label().to_ascii_lowercase()
+                    );
+                }
+            }
+        }
+        Action::Edit { .. } | Action::Use { .. } | Action::Mv { .. } | Action::Rm { .. } => {
+            if let Some(c) = client {
+                if !c.capabilities().profiles {
+                    bail!(
+                        "{} 当前仅支持代理配置与桌面启动，不支持配置条目管理；请使用 acs --agent {} proxy 设置代理",
+                        c.label(),
+                        c.label().to_ascii_lowercase()
+                    );
+                }
+            }
+        }
+        Action::Login { .. } => {
+            if let Some(c) = client {
+                if !c.capabilities().oauth_login {
+                    bail!("{} 不支持 CLI OAuth 登录；仅 Codex 官方账号支持", c.label());
+                }
+            }
+        }
+        Action::Repair { .. } => {
+            if let Some(c) = client {
+                if !c.capabilities().history_repair {
+                    bail!("{} 不支持历史对话修复；仅 Codex 支持", c.label());
+                }
+            }
+        }
+        Action::ExportCustom { .. } | Action::ImportCustom { .. } => {
+            if let Some(c) = client {
+                if !c.capabilities().profiles {
+                    bail!(
+                        "{} 当前仅支持代理配置与桌面启动，不支持自定义 API 配置导入导出",
+                        c.label()
+                    );
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn run() -> Result<()> {
     let cli = Cli::parse();
+    if let Some(action) = &cli.command {
+        check_client_capability(action, cli.agent)?;
+    }
     if !terminal() {
         let missing = match &cli.command {
             Some(Action::Add {
@@ -362,7 +421,8 @@ fn run() -> Result<()> {
     }
     result
 }
-fn execute(store: Store, action: Action, selected: Option<AgentArg>) -> Result<()> {
+fn execute(store: Store, action: Action, selected: Option<ClientArg>) -> Result<()> {
+    check_client_capability(&action, selected)?;
     if let Action::Repair { yes } = action {
         confirm(yes, "将 Codex 的 sessions、archived_sessions 和 SQLite 历史的 provider ID 改为 custom；请先关闭正在写入历史的 Codex。继续？")?;
         let report = acs_core::history::repair(&store, |p| {
@@ -418,14 +478,20 @@ fn execute(store: Store, action: Action, selected: Option<AgentArg>) -> Result<(
             copy,
             fields,
         } => {
-            let agent: Agent = required(agent, "add <agent> <kind> <name>")?.into();
+            let client: Client = required(agent, "add <agent> <kind> <name>")?.into();
+            let Some(agent) = client.as_agent() else {
+                bail!(
+                    "{} 当前仅支持代理配置与桌面启动，不支持添加账号或 API 配置",
+                    client.label()
+                );
+            };
             let mode: Mode = required(kind, "add <agent> <kind> <name>")?.into();
             let name = required(name, "add <agent> <kind> <name>")?;
             if mode == Mode::Official && !fields.is_empty() {
                 bail!("官方账号的凭据由官方客户端登录维护，请只给出名称")
             }
             let id = prepare_add(&mut draft, agent, mode, &name, copy.as_deref(), &fields)?;
-            save(&mut session, &revision, &draft, agent)?;
+            save(&mut session, &revision, &draft, client)?;
             eprintln!("配置 ID：{id}");
             Ok(())
         }
@@ -441,19 +507,19 @@ fn execute(store: Store, action: Action, selected: Option<AgentArg>) -> Result<(
                     .get_mut(&id)
                     .context("API 表单缺失")?,
             );
-            save(&mut session, &revision, &draft, agent)
+            save(&mut session, &revision, &draft, agent.into())
         }
         Action::Use { target } => {
             let (agent, mode, id) = locate(&draft, &required(target, "请提供配置 ID 或名称")?)?;
             let target = draft.agent_mut(agent);
             target.mode = mode;
             target.library.select(mode, id);
-            save(&mut session, &revision, &draft, agent)
+            save(&mut session, &revision, &draft, agent.into())
         }
         Action::Mv { target, name } => {
             let (agent, mode, id) = locate(&draft, &target)?;
             draft.agent_mut(agent).rename(mode, &id, &name)?;
-            save(&mut session, &revision, &draft, agent)
+            save(&mut session, &revision, &draft, agent.into())
         }
         Action::Rm { target, yes } => {
             let (agent, mode, id) = locate(&draft, &required(target, "请提供配置 ID 或名称")?)?;
@@ -462,7 +528,7 @@ fn execute(store: Store, action: Action, selected: Option<AgentArg>) -> Result<(
                 &format!("删除 {} 的配置 {} 并保存？", agent.label(), id),
             )?;
             draft.agent_mut(agent).delete(mode, &id)?;
-            save(&mut session, &revision, &draft, agent)
+            save(&mut session, &revision, &draft, agent.into())
         }
         Action::Login { target } => {
             let (agent, mode, id) = locate(&draft, &target)?;
@@ -472,17 +538,13 @@ fn execute(store: Store, action: Action, selected: Option<AgentArg>) -> Result<(
             login_command(session.store.clone(), &id).map(|_| ())
         }
         Action::Proxy { url } => {
-            let agent = selected.map(Into::into).unwrap_or(Agent::Codex);
-            let target = draft.agent_mut(agent);
+            let client = selected.map(Client::from).unwrap_or(Client::Codex);
             let Some(url) = url else {
-                println!(
-                    "{}",
-                    target.library.official_proxy_url.as_deref().unwrap_or("")
-                );
+                println!("{}", draft.client_proxy(client));
                 return Ok(());
             };
-            target.library.official_proxy_url = Some(url);
-            save(&mut session, &revision, &draft, agent)
+            draft.set_client_proxy(client, url);
+            save(&mut session, &revision, &draft, client)
         }
         Action::Run {
             desktop,
@@ -490,18 +552,22 @@ fn execute(store: Store, action: Action, selected: Option<AgentArg>) -> Result<(
             dry_run,
             args,
         } => {
-            let agent = selected.map(Into::into).unwrap_or(Agent::Codex);
-            let settings = session.launch_settings_for(&revision, &draft, agent)?;
+            let client = selected.map(Client::from).unwrap_or(Client::Codex);
+            let caps = client.capabilities();
+            let desktop = desktop || (!caps.cli_launch && caps.desktop_launch);
+            let launch = session.launch_for(&revision, &draft, client)?;
             let executable = match executable {
                 Some(p) => p,
-                None if desktop => acs_core::launch::desktop_executable(agent)?,
-                None => acs_core::launch::cli_executable(agent),
+                None if desktop => acs_core::launch::desktop_executable_for(client)?,
+                None => acs_core::launch::cli_executable(
+                    client.as_agent().context("当前客户端不支持 CLI 启动")?,
+                ),
             };
-            let plan = settings.plan(executable, desktop, args)?;
+            let plan = launch.plan(executable, desktop, args)?;
             if dry_run {
                 println!("{}", serde_json::to_string_pretty(&plan)?);
             } else if desktop {
-                plan.spawn_desktop()?;
+                launch.spawn_desktop(&plan)?;
             } else {
                 let status = plan.spawn()?.wait()?;
                 std::process::exit(status.code().unwrap_or(1));
@@ -533,8 +599,8 @@ fn login_command(store: Store, id: &str) -> Result<bool> {
     println!("已保存 Codex 官方登录凭据并设为当前；后续刷新由官方客户端负责");
     Ok(true)
 }
-fn save(session: &mut Session, revision: &str, draft: &Draft, agent: Agent) -> Result<()> {
-    session.save_for(revision, draft, agent)?;
+fn save(session: &mut Session, revision: &str, draft: &Draft, client: Client) -> Result<()> {
+    session.save_client(revision, draft, client)?;
     println!("已保存配置；未启动客户端");
     Ok(())
 }
