@@ -379,9 +379,13 @@ fn proxy_client_view(f: &mut Frame, area: Rect, app: &App) {
             }),
         ]),
         Line::from(vec![
+            Span::styled("生效范围：", accent()),
+            Span::raw("仅用于从 acs 启动桌面版，不影响 agy CLI；不修改系统代理或客户端文件"),
+        ]),
+        Line::from(vec![
             Span::styled("启动注入：", accent()),
             Span::raw(if proxy.is_empty() {
-                "无（不修改系统代理、用户环境变量或客户端文件）".to_owned()
+                "无（留空不注入代理）".to_owned()
             } else {
                 format!(
                     "--proxy-server={proxy} 及 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY=localhost,127.0.0.1,::1"

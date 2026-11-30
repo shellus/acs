@@ -159,7 +159,7 @@ enum Action {
     },
     /// Codex 官方账号通过粘贴浏览器回调 URL 登录，成功后设为当前
     Login { target: String },
-    /// 设置客户端代理（Codex/Claude 官方代理或 Antigravity 启动代理）；空字符串禁用；不带参数只显示
+    /// 设置客户端代理（Codex/Claude 官方代理；Antigravity 仅用于从 acs 启动桌面版，不影响 agy CLI）；空字符串禁用；不带参数只显示
     Proxy { url: Option<String> },
     /// 修复 Codex 历史对话的 provider ID；先备份
     Repair {

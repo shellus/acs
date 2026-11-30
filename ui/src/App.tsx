@@ -540,7 +540,7 @@ export default function App() {
                     label="HTTP 代理"
                     value={draft.antigravity.proxy_url}
                     placeholder="http://127.0.0.1:7890"
-                    hint="留空不注入代理；不修改系统代理，也不借用 Codex / Claude 代理。"
+                    hint="仅用于从 acs 启动桌面版，不影响 agy CLI；留空不注入代理，不改系统代理。"
                     disabled={!!busy}
                     onChange={(v) =>
                       editDraft((next) => {

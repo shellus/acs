@@ -1200,7 +1200,13 @@ mod tests {
         for (w, h) in [(120, 32), (80, 24), (60, 20), (20, 8)] {
             let g = grid(&app, w, h);
             if w >= 60 {
-                assert!(g.contains("Antigravity"), "{w}x{h}:\n{g}");
+                assert!(
+                    g.contains("Antigravity") && g.contains("agy"),
+                    "{w}x{h}:\n{g}"
+                );
+            }
+            if w >= 80 {
+                assert!(g.contains("不影响 agy CLI"), "{w}x{h}:\n{g}");
             }
         }
         // 不支持的操作报错且不改动其他客户端。

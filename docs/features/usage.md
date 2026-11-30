@@ -38,7 +38,7 @@ Claude 桌面版不读取 `settings.json` 的 `ANTHROPIC_*`，自定义 API 通�
 
 Codex 桌面版在自定义 API 模式直连时阻断 Electron 外壳的 OpenAI 云端域名，避免请求长时间卡住；该配置设置了代理时改为通过代理访问，不再阻断。
 
-Antigravity 作为与 Codex、Claude 并列的第三个客户端，当前提供独立 HTTP 代理设置与桌面版启动两项能力，不提供官方账号、自定义 API、历史修复或下载入口。代理非空时，启动时同时注入 `--proxy-server` 与 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`（覆盖 `localhost,127.0.0.1,::1`）及 `NODE_USE_ENV_PROXY=1`；代理留空时两者都不注入。acs 不借用 Codex 或 Claude 的代理，也不修改系统代理、用户环境变量或 Antigravity 自身文件。若 Antigravity 已在运行，点击“启动”不会停止它，而是提示先完全退出（含托盘或后台进程）再启动。
+Antigravity 作为与 Codex、Claude 并列的第三个客户端，当前提供独立 HTTP 代理设置与桌面版启动两项能力，不提供官方账号、自定义 API、历史修复或下载入口。代理非空时，启动时同时注入 `--proxy-server` 与 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`（覆盖 `localhost,127.0.0.1,::1`）及 `NODE_USE_ENV_PROXY=1`；代理留空时两者都不注入。该代理仅用于从 acs 启动桌面版，不影响 agy CLI；acs 不借用 Codex 或 Claude 的代理，也不修改系统代理、用户环境变量或 Antigravity 自身文件。若 Antigravity 已在运行，点击“启动”不会停止它，而是提示先完全退出（含托盘或后台进程）再启动。
 
 窗口尺寸、位置和最大化状态在退出时记住，下次打开按记住的几何还原；记住的位置不在任何显示器上时改由系统摆放。最大化或最小化期间的尺寸不覆盖手动调整过的还原尺寸。
 
@@ -127,7 +127,7 @@ acs proxy --agent antigravity ""
 acs proxy ""
 ```
 
-`proxy` 管理客户端级代理（Codex / Claude 的官方账号共用代理，或 Antigravity 的桌面启动代理），不带地址时显示当前值；自定义 API 的代理用 `add`/`edit` 的 `--proxy` 设置，空字符串表示直连。地址必须是 `http://主机:端口`，不含账号密码、路径或查询参数。
+`proxy` 管理客户端级代理（Codex / Claude 的官方账号共用代理，或 Antigravity 的桌面启动代理），不带地址时显示当前值；Antigravity 的代理仅用于从 acs 启动桌面版，不影响 agy CLI。自定义 API 的代理用 `add`/`edit` 的 `--proxy` 设置，空字符串表示直连。地址必须是 `http://主机:端口`，不含账号密码、路径或查询参数。
 
 ```sh
 acs run

@@ -704,6 +704,8 @@ fn antigravity_cli_supports_proxy_listing_and_desktop_run_and_rejects_unsupporte
         ls_empty.contains("Antigravity") && ls_empty.contains("直连"),
         "{ls_empty}"
     );
+    let proxy_help = String::from_utf8_lossy(&ok(dir.path(), &["proxy", "--help"])).into_owned();
+    assert!(proxy_help.contains("不影响 agy CLI"), "{proxy_help}");
 
     // 独立保存代理，不触碰 Codex/Claude 目标文件。
     ok(

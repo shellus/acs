@@ -238,6 +238,7 @@ test("Antigravity is a peer client with proxy and launch only, sharing dirty and
   await expect(page.getByRole("button", { name: "安装客户端", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "检查更新", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "重新读取", exact: true })).toBeVisible();
+  await expect(page.getByText("不影响 agy CLI")).toBeVisible();
 
   // 编辑代理触发未保存状态，切换客户端不丢失，且阻止启动。
   await page.getByLabel("HTTP 代理", { exact: true }).fill("http://127.0.0.1:7890");
