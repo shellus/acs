@@ -165,12 +165,12 @@ impl Login {
         one("code")?.context("回调 URL 缺少 code，请完成浏览器授权后再粘贴")
     }
 
-    pub fn complete(self, callback: &str) -> Result<()> {
+    pub fn complete(self, callback: &str) -> Result<bool> {
         self.complete_at(callback, TOKEN)
     }
 
     // Private endpoint injection is only used by unit tests; no runtime test bypass.
-    fn complete_at(mut self, callback: &str, endpoint: &str) -> Result<()> {
+    fn complete_at(mut self, callback: &str, endpoint: &str) -> Result<bool> {
         let code = self.code(callback)?;
         self.session.check(&self.session.view().revision)?;
         let mut builder = reqwest::blocking::Client::builder()
@@ -238,9 +238,10 @@ impl Login {
         }))?);
         draft.codex.mode = Mode::Official;
         draft.codex.library.select(Mode::Official, self.id);
-        self.session
-            .save_for(&self.session.view().revision, &draft, Agent::Codex)?;
-        Ok(())
+        Ok(self
+            .session
+            .save_for(&self.session.view().revision, &draft, Agent::Codex)?
+            .daemon_restart_recommended())
     }
 }
 fn unsupported_region(body: &[u8]) -> bool {

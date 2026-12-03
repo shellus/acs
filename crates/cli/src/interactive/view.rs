@@ -169,7 +169,9 @@ pub(super) fn draw(f: &mut Frame, app: &App) {
         list(f, list_area, app);
         detail(f, detail_area, app);
     }
-    let hint = if let Some(login) = &app.login {
+    let hint = if matches!(app.confirm, Some(Confirm::RestartDaemon { .. })) {
+        "y / Enter 重启 · 其他键跳过"
+    } else if let Some(login) = &app.login {
         if login.editing {
             "←→ 光标 · F2 保存代理 · Enter 保存并登录 · Esc 返回确认"
         } else {
@@ -193,11 +195,11 @@ pub(super) fn draw(f: &mut Frame, app: &App) {
         .selected()
         .is_some_and(|(m, p)| m == Mode::Official && p.official_auth.is_none())
     {
-        "l 登录/设置代理 · ↑↓ Tab Enter e n c r d s p / ? q"
+        "l 登录/设置代理 · b 重启 app-server · ↑↓ Tab Enter e n s ? q"
     } else if area.width >= 110 {
-        "↑↓/jk选择 Tab客户端 Enter当前 e编辑 n新增 c复制 r改名 d删 l登 s启 p代理 /过滤 ?帮助 q退出"
+        "↑↓/jk选择 Tab切换 Enter当前 e编辑 n新增 l登录 b重启 app-server s启动 ?帮助 q退出"
     } else {
-        "↑↓jk Tab切换 v环境 Enter当前 · e n c r d l s p / · ?帮助 q退出"
+        "↑↓jk Tab切换 Enter当前 · e n l s b重启 app-server · ?帮助 q退出"
     };
     line(f, keys, hint.into(), accent());
     line(
@@ -220,7 +222,7 @@ pub(super) fn draw(f: &mut Frame, app: &App) {
     if app.type_picker {
         type_picker(f, area, app);
     }
-    if let Some(login) = &app.login {
+    if let Some(login) = app.login.as_ref().filter(|_| app.confirm.is_none()) {
         login_prompt(f, area, app, login);
     }
     if let Some(c) = &app.confirm {
@@ -231,6 +233,15 @@ pub(super) fn draw(f: &mut Frame, app: &App) {
             }
             Confirm::Repair => {
                 "修复 Codex 历史对话？\n请先关闭写入历史的 Codex；修改前自动备份。".into()
+            }
+            Confirm::RestartDaemon { changed } => {
+                use acs_core::codex_daemon::{INTERRUPTION, STALE};
+                let question = if *changed {
+                    STALE
+                } else {
+                    "重启 Codex app-server daemon？"
+                };
+                format!("{question}\n{INTERRUPTION}")
             }
             Confirm::Launch => {
                 let caps = app.client.capabilities();
@@ -246,7 +257,18 @@ pub(super) fn draw(f: &mut Frame, app: &App) {
                 }
             }
         };
-        modal(f, area, "确认操作", &text);
+        if matches!(c, Confirm::RestartDaemon { .. }) {
+            modal(
+                f,
+                area,
+                "重启 app-server",
+                &text,
+                "y / Enter 重启 · 其他键跳过",
+                10,
+            );
+        } else {
+            modal(f, area, "确认操作", &text, "y 确认 · n / Esc 取消", 8);
+        }
     }
 }
 /// Wrap before slicing, so scrolling can reach every character even on narrow terminals.
@@ -869,23 +891,23 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
         height: h,
     }
 }
-fn modal(f: &mut Frame, area: Rect, title: &str, text: &str) {
-    let r = centered(area, 66, 8);
+fn modal(f: &mut Frame, area: Rect, title: &str, text: &str, hint: &str, height: u16) {
+    let r = centered(area, 66, height);
     f.render_widget(Clear, r);
     f.render_widget(
-        Paragraph::new(format!("{text}\n\ny 确认 · n / Esc 取消"))
+        Paragraph::new(format!("{text}\n\n{hint}"))
             .wrap(Wrap { trim: false })
             .block(panel(title).border_style(accent())),
         r,
     );
 }
 pub(super) fn confirmation(f: &mut Frame, title: &str) {
-    modal(f, f.area(), "确认操作", title);
+    modal(f, f.area(), "确认操作", title, "y 确认 · n / Esc 取消", 8);
 }
 fn help(f: &mut Frame, area: Rect) {
     let r = centered(area, 76, 22);
     f.render_widget(Clear, r);
-    let help="查看与导航\n↑↓ / j k 选择配置；Tab / ←→ 切换 Codex、Claude、Antigravity 与环境\nv / F3 进入环境页\nPgUp / PgDn 滚动完整详情；/ 过滤；R 重新读取\n\n配置操作（成功即保存）\nEnter 设为当前（Antigravity 为编辑代理）；e 编辑；n 先选类型再新增；c 复制\nr 改名；d 删除（y 确认）；p 客户端代理（官方 / Antigravity）\nl Codex 登录确认；确认处 p 就地保存代理后登录\ns 显式启动；h 修复 Codex 历史（备份并确认）\n\n表单\n↑↓ / Tab 切换字段；←→ 光标；Home / End\nCtrl+U 清空；F2 / Ctrl+S 保存；Esc 取消\n仅修改过的表单需要确认放弃；确认框 Esc 继续编辑\n\nq / Esc 退出；Ctrl+C 从任意界面退出并恢复终端\n? / Esc 关闭帮助";
+    let help="查看与导航\n↑↓ / j k 选择配置；Tab / ←→ 切换 Codex、Claude、Antigravity 与环境\nv / F3 进入环境页\nPgUp / PgDn 滚动完整详情；/ 过滤；R 重新读取\n\n配置操作（成功即保存）\nEnter 设为当前（Antigravity 为编辑代理）；e 编辑；n 先选类型再新增；c 复制\nr 改名；d 删除（y 确认）；p 客户端代理（官方 / Antigravity）\nl Codex 登录确认；确认处 p 就地保存代理后登录\ns 显式启动；h 修复 Codex 历史（备份并确认）\nb 重启 Codex app-server daemon（确认后执行）\n\n表单\n↑↓ / Tab 切换字段；←→ 光标；Home / End\nCtrl+U 清空；F2 / Ctrl+S 保存；Esc 取消\n仅修改过的表单需要确认放弃；确认框 Esc 继续编辑\n\nq / Esc 退出；Ctrl+C 从任意界面退出并恢复终端\n? / Esc 关闭帮助";
     f.render_widget(
         Paragraph::new(help)
             .wrap(Wrap { trim: false })

@@ -82,6 +82,12 @@ try {
   await page.getByRole('status').filter({hasText:'已保存'}).waitFor();
   assert.match(await readFile(join(fixture,'codex','config.toml'),'utf8'), /model_provider = "custom"/);
   assert.equal(JSON.parse(await readFile(join(fixture,'codex','auth.json'),'utf8')).OPENAI_API_KEY,'example-key');
+  assert.equal(await page.getByRole('alertdialog').count(), 0);
+  await page.getByRole('button', {name:'重启 app-server',exact:true}).click();
+  const restart = page.getByRole('alertdialog');
+  await restart.getByText('重启会中断 daemon 上正在运行的轮次。').waitFor();
+  await restart.getByRole('button', {name:'重启',exact:true}).click();
+  await page.getByRole('status').filter({hasText:'未运行，无需重启'}).waitFor();
   await mkdir('.impeccable/review',{recursive:true});
   await page.screenshot({path:'.impeccable/review/native-windows.png'});
   // Claude 的无 /v1 地址必须走自己的校验，不能覆盖 Codex 兼容字段。

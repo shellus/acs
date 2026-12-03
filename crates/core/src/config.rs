@@ -51,6 +51,8 @@ pub struct Capabilities {
     pub desktop_launch: bool,
     /// 支持 OAuth 回调登录
     pub oauth_login: bool,
+    /// 支持重启本机托管的 Codex app-server daemon
+    pub daemon_restart: bool,
     /// 支持历史对话 provider ID 修复
     pub history_repair: bool,
     /// 提供安装 / 更新下载入口
@@ -92,6 +94,7 @@ impl Client {
                 cli_launch: true,
                 desktop_launch: true,
                 oauth_login: true,
+                daemon_restart: true,
                 history_repair: true,
                 download_links: true,
             },
@@ -101,6 +104,7 @@ impl Client {
                 cli_launch: true,
                 desktop_launch: true,
                 oauth_login: false,
+                daemon_restart: false,
                 history_repair: false,
                 download_links: true,
             },
@@ -110,6 +114,7 @@ impl Client {
                 cli_launch: false,
                 desktop_launch: true,
                 oauth_login: false,
+                daemon_restart: false,
                 history_repair: false,
                 download_links: false,
             },
@@ -241,6 +246,13 @@ pub struct View {
     pub revision: String,
     pub draft: Draft,
     pub roots: Roots,
+    #[serde(skip)]
+    daemon_inputs_changed: bool,
+}
+impl View {
+    pub fn daemon_restart_recommended(&self) -> bool {
+        crate::codex_daemon::restart_recommended(&self.roots, self.daemon_inputs_changed)
+    }
 }
 pub struct Session {
     pub store: Store,
@@ -577,6 +589,7 @@ impl Session {
             revision: revision(&self.baseline),
             draft: self.original.clone(),
             roots: self.store.roots.clone(),
+            daemon_inputs_changed: false,
         }
     }
     pub fn check(&self, rev: &str) -> Result<()> {
@@ -618,10 +631,14 @@ impl Session {
             claude: draft.claude.library.clone(),
             antigravity: draft.antigravity.clone(),
         })?);
+        let daemon_inputs_changed = crate::codex_daemon::inputs_changed(&self.baseline, &after)?;
         self.store.commit(&self.baseline, &after)?;
         self.baseline = after;
         self.original = draft;
-        Ok(self.view())
+        Ok(View {
+            daemon_inputs_changed,
+            ..self.view()
+        })
     }
     pub fn launch_settings(&self, rev: &str, draft: &Draft) -> Result<crate::launch::Settings> {
         self.launch_settings_for(rev, draft, Agent::Codex)

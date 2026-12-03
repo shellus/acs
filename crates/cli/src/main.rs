@@ -166,6 +166,12 @@ enum Action {
         #[arg(short, long)]
         yes: bool,
     },
+    /// 重启正在运行的 Codex app-server daemon
+    RestartAppServer {
+        /// 确认中断 daemon 上正在运行的轮次
+        #[arg(long, short)]
+        yes: bool,
+    },
     /// 启动已保存配置；--agent 选择客户端（Codex/Claude 默认 CLI，Antigravity 启动桌面版）
     Run {
         /// 启动桌面客户端
@@ -291,6 +297,13 @@ fn check_client_capability(action: &Action, selected: Option<ClientArg>) -> Resu
             if let Some(c) = client {
                 if !c.capabilities().history_repair {
                     bail!("{} 不支持历史对话修复；仅 Codex 支持", c.label());
+                }
+            }
+        }
+        Action::RestartAppServer { .. } => {
+            if let Some(c) = client {
+                if !c.capabilities().daemon_restart {
+                    bail!("{} 不支持 app-server daemon 重启；仅 Codex 支持", c.label());
                 }
             }
         }
@@ -423,6 +436,20 @@ fn run() -> Result<()> {
 }
 fn execute(store: Store, action: Action, selected: Option<ClientArg>) -> Result<()> {
     check_client_capability(&action, selected)?;
+    if let Action::RestartAppServer { yes } = action {
+        if !yes && !terminal() {
+            bail!(
+                "{} 请传入 --yes 确认。",
+                acs_core::codex_daemon::INTERRUPTION
+            );
+        }
+        confirm(yes, acs_core::codex_daemon::INTERRUPTION)?;
+        println!(
+            "{}",
+            acs_core::codex_daemon::restart(&store.roots)?.message()
+        );
+        return Ok(());
+    }
     if let Action::Repair { yes } = action {
         confirm(yes, "将 Codex 的 sessions、archived_sessions 和 SQLite 历史的 provider ID 改为 custom；请先关闭正在写入历史的 Codex。继续？")?;
         let report = acs_core::history::repair(&store, |p| {
@@ -467,8 +494,9 @@ fn execute(store: Store, action: Action, selected: Option<ClientArg>) -> Result<
         }
         Action::Apply { file } => {
             let v: acs_core::View = serde_json::from_slice(&std::fs::read(file)?)?;
-            session.save(&v.revision, &v.draft)?;
+            let saved = session.save(&v.revision, &v.draft)?;
             println!("已保存配置；未启动客户端");
+            daemon_notice(saved.daemon_restart_recommended());
             Ok(())
         }
         Action::Add {
@@ -535,7 +563,10 @@ fn execute(store: Store, action: Action, selected: Option<ClientArg>) -> Result<
             if agent != Agent::Codex || mode != Mode::Official {
                 bail!("登录仅支持 Codex 官方账号配置")
             }
-            login_command(session.store.clone(), &id).map(|_| ())
+            if let Some(restart_recommended) = login_command(session.store.clone(), &id)? {
+                daemon_notice(restart_recommended);
+            }
+            Ok(())
         }
         Action::Proxy { url } => {
             let client = selected.map(Client::from).unwrap_or(Client::Codex);
@@ -574,10 +605,10 @@ fn execute(store: Store, action: Action, selected: Option<ClientArg>) -> Result<
             }
             Ok(())
         }
-        Action::Repair { .. } => unreachable!(),
+        Action::Repair { .. } | Action::RestartAppServer { .. } => unreachable!(),
     }
 }
-fn login_command(store: Store, id: &str) -> Result<bool> {
+fn login_command(store: Store, id: &str) -> Result<Option<bool>> {
     let login = acs_core::oauth::Login::begin(store, id)?;
     println!("{}", login.route().summary());
     if let Some(warning) = login.route().warning() {
@@ -593,16 +624,26 @@ fn login_command(store: Store, id: &str) -> Result<bool> {
     io::stdin().read_line(&mut callback)?;
     if callback.trim().is_empty() {
         println!("已取消登录；已保存的配置和代理保留");
-        return Ok(false);
+        return Ok(None);
     }
-    login.complete(&callback)?;
+    let restart_recommended = login.complete(&callback)?;
     println!("已保存 Codex 官方登录凭据并设为当前；后续刷新由官方客户端负责");
-    Ok(true)
+    Ok(Some(restart_recommended))
 }
 fn save(session: &mut Session, revision: &str, draft: &Draft, client: Client) -> Result<()> {
-    session.save_client(revision, draft, client)?;
+    let saved = session.save_client(revision, draft, client)?;
     println!("已保存配置；未启动客户端");
+    daemon_notice(saved.daemon_restart_recommended());
     Ok(())
+}
+fn daemon_notice(restart_recommended: bool) {
+    if restart_recommended {
+        eprintln!(
+            "{} {} 执行 acs restart-app-server --yes。",
+            acs_core::codex_daemon::STALE,
+            acs_core::codex_daemon::INTERRUPTION,
+        );
+    }
 }
 fn prepare_add(
     draft: &mut Draft,

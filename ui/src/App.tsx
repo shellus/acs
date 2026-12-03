@@ -34,6 +34,7 @@ type Capabilities = {
   icon: string;
   profiles: boolean;
   historyRepair: boolean;
+  daemonRestart: boolean;
   downloadLinks: boolean;
 };
 const clone = <T,>(v: T): T => structuredClone(v);
@@ -46,6 +47,7 @@ const CAPABILITIES: Record<Client, Capabilities> = {
     icon: "✦",
     profiles: true,
     historyRepair: true,
+    daemonRestart: true,
     downloadLinks: true,
   },
   claude: {
@@ -53,6 +55,7 @@ const CAPABILITIES: Record<Client, Capabilities> = {
     icon: "☁",
     profiles: true,
     historyRepair: false,
+    daemonRestart: false,
     downloadLinks: true,
   },
   antigravity: {
@@ -60,6 +63,7 @@ const CAPABILITIES: Record<Client, Capabilities> = {
     icon: "◈",
     profiles: false,
     historyRepair: false,
+    daemonRestart: false,
     downloadLinks: false,
   },
 };
@@ -228,16 +232,29 @@ export default function App() {
     edit((current) => {
       current.custom_fields[id][key] = value;
     });
+  const confirmDaemonRestart = (changed: boolean) =>
+    setConfirmation({
+      title: "重启 Codex app-server daemon？",
+      body: (changed
+        ? "检测到 Codex app-server daemon 正在运行，仍在使用旧凭据或配置。"
+        : "") + "重启会中断 daemon 上正在运行的轮次。",
+      action: "重启",
+      run: () => {
+        void perform("重启 app-server", async () => {
+          setMessage(await invoke<string>("restart_app_server"));
+        });
+      },
+    });
   const save = () =>
     perform("保存配置", async () => {
-      install(
-        await invoke<View>("save", {
-          revision: saved!.revision,
-          draft,
-          agent: client,
-        }),
-      );
+      const result = await invoke<{ view: View; restart_recommended: boolean }>("save", {
+        revision: saved!.revision,
+        draft,
+        agent: client,
+      });
+      install(result.view);
       setMessage("已保存配置；尚未启动客户端。");
+      if (result.restart_recommended) confirmDaemonRestart(true);
     });
   const launch = () => {
     if (dirty) {
@@ -520,6 +537,16 @@ export default function App() {
                     {busy === "保存配置" ? "正在保存…" : "保存配置"}
                   </Button>
                   <span>{dirty ? "有未保存修改" : "配置未修改"}</span>
+                  {caps.daemonRestart && (
+                    <Button
+                      variant="outline"
+                      color="gray"
+                      onClick={() => confirmDaemonRestart(false)}
+                      disabled={!!busy}
+                    >
+                      {busy === "重启 app-server" ? "正在重启…" : "重启 app-server"}
+                    </Button>
+                  )}
                   {mode === "custom" && caps.historyRepair && (
                     <Button
                       variant="outline"

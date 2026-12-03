@@ -66,8 +66,10 @@ async function fixture(page: Page) {
         if (command === "save") {
           if (win.failSave) throw "example 保存失败";
           view = { ...view, draft: args.draft };
-          return structuredClone(view);
+          return { view: structuredClone(view), restart_recommended: !!win.restartRecommended };
         }
+        if (command === "restart_app_server")
+          return "Codex app-server daemon 已重启。";
         if (command === "launch" && win.failLaunch)
           throw "example 客户端未安装";
         if (command === "repair") {
@@ -94,6 +96,34 @@ const calls = (page: Page, command: string) =>
     (c) => (window as any).calls.filter((x: any) => x.command === c).length,
     command,
   );
+
+test("Codex offers daemon restart after save and has a separate confirmed action", async ({ page }) => {
+  await fixture(page);
+  await page.getByRole("button", { name: "保存配置", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("已保存");
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
+
+  await page.evaluate(() => ((window as any).restartRecommended = true));
+  await page.getByRole("button", { name: "保存配置", exact: true }).click();
+  const dialog = page.getByRole("alertdialog");
+  await expect(dialog).toContainText("仍在使用旧凭据或配置");
+  await expect(dialog).toContainText("中断");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  expect(await calls(page, "restart_app_server")).toBe(0);
+  await expect(page.getByText("配置未修改", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "重启 app-server", exact: true }).click();
+  await expect(dialog).toContainText("中断");
+  await dialog.getByRole("button", { name: "重启", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("daemon 已重启");
+  expect(await calls(page, "restart_app_server")).toBe(1);
+
+  for (const client of ["Claude", "Antigravity"]) {
+    await page.getByRole("tab", { name: client, exact: true }).click();
+    await expect(page.getByRole("button", { name: "重启 app-server", exact: true })).toHaveCount(0);
+  }
+});
 
 test("Claude edits stay in the Claude draft and survive switching clients", async ({ page }) => {
   await fixture(page);

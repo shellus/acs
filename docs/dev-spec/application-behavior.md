@@ -82,6 +82,12 @@ LoginRoute 使用 reqwest 同一 hyper-util Matcher 解析并冻结默认传输�
 
 成功响应须包含非空 id/access/refresh token 及账号 ID。JWT 仅提取账号摘要，可信边界是 TLS token 端点；凭据写成 Codex 的 `auth_mode=chatgpt`、`tokens`、`last_refresh` 格式。更新目标账号快照、选中项和活动认证仍使用 Session 原基线及 Store 提交/回滚；浏览器流程期间的外部变化也会阻止覆盖。失败响应正文、回调 URL、code 和 token 不进入错误或常规日志，核心对象不实现 Debug/Serialize。端点替换仅为核心私有函数的单元测试调用，正式 CLI 无端点覆盖或测试入口。OAuth 后续刷新由官方客户端负责，GUI 可复用协议逻辑但目前仍由客户端登录。
 
+## Codex app-server daemon
+
+核心在保存事务中比较活动认证的 JSON 值、Codex 配置的 TOML 值和托管代理区块的文件变化。事务成功后才检查重启提示。配置库独有变更、格式调整和幂等保存不触发提示。
+
+核心通过当前 Codex 配置目录的控制套接字和官方 `daemon version` JSON 识别运行中的托管实例。接到明确重启请求后重新检测，再调用官方 `daemon restart`。官方命令未提供原子的“仅运行时重启”参数，探测和调用之间应避免其他工具同时停止 daemon。acs 不向 Codex 进程发信号。
+
 ## 数据迁移
 
 配置库只读取 `~/.acs/profiles.json`，缺失时从空库开始，不扫描旧配置库或自动导入账号。既有数据的导入、ID 重编号在升级时独立执行一次：备份原文件，同步修改配置 ID 和选中引用，保留其他字段；不在程序中保留兼容分支或升级测试。

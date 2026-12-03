@@ -34,6 +34,8 @@ Codex 只托管 `model_providers.custom`；手工添加的其他 provider 在保
 
 关闭按钮、标题栏和 Esc 共用草稿确认。只有显式“修复对话”才改写 Codex 历史 provider ID，修复前创建备份。
 
+Codex 页的“重启 app-server”用于重新加载活动凭据和配置。TUI 可按 `b`，脚本可执行 `acs restart-app-server --yes`。重启会中断 daemon 上正在运行的轮次。详细行为见 [Codex app-server daemon](docs/features/usage.md#codex-app-server-daemon)。
+
 ![官方账号设置](docs/images/official-mode.png)
 
 ![自定义 API 设置](docs/images/custom-mode.png)

@@ -62,6 +62,7 @@ stdin 和 stdout 都是终端时，直接运行 `acs` 进入备用屏幕的全�
 | d / l / s / p | 删除 / Codex 官方登录 / 显式启动 / 客户端代理（官方 / Antigravity） |
 | / / ? / R | 过滤 / 帮助 / 重新读取 |
 | h | 确认后备份并修复 Codex 历史，显示真实进度 |
+| b | 确认后重启正在运行的 Codex app-server daemon |
 | q / Esc / Ctrl+C | 退出并恢复终端；表单中 Esc 取消编辑 |
 
 按 `n` 首先显示“官方账号 / 自定义 API”二选一控件，←→ / ↑↓ / Tab 或 1 / 2 选择，Enter 继续，Esc 取消。随后在详情区就地填写表单；官方账号只需名称，自定义 API 填写地址、Key 等字段。↑↓ / Tab 移动字段，直接输入，←→ 移动光标，Home/End 到首尾，Ctrl+U 清空字段。F2 或 Ctrl+S 保存，Esc 取消。仅确实改过的表单取消时询问放弃，确认框 Esc 返回继续编辑，再按 Esc、y 可放弃；未修改则直接关闭表单。校验失败显示核心错误并保留内容。API Key 与 GUI 一样明文显示。动作成功即保存，无跨动作草稿；官方账号复制只创建未登录条目，不复制令牌。删除与历史修复均需在界面内按 y 明确确认。
@@ -156,6 +157,19 @@ acs repair --yes
 ```
 
 修复仅将 JSONL `session_meta.payload.model_provider`、SQLite `threads.model_provider` 和存在时的 `local_thread_catalog.model_provider` 改为 `custom`，不修改显示名称或云端对话。不带 `--yes` 时默认取消；确认后先备份，进度来自实际数量。
+
+### Codex app-server daemon
+
+Codex 页可单独点击“重启 app-server”，TUI 可按 `b`。两处均需确认，重启会中断 daemon 上正在运行的轮次。
+
+```sh
+acs restart-app-server
+acs restart-app-server --yes
+```
+
+无终端时使用 `--yes`。acs 在当前生效的 `CODEX_HOME` 下用官方 `codex app-server daemon version` 确认托管 daemon 正在运行，再调用 `codex app-server daemon restart`。未运行时输出“未运行，无需重启”。VS Code 扩展和 Codex 桌面版内置进程由各自客户端管理。
+
+登录或保存实际改动活动凭据、Codex 生效配置或 `.env` 代理区块后，若检测到托管 daemon 仍在运行，GUI 显示确认框，TUI 按 `y` 或 Enter 重启、其他键跳过。CLI 只输出重启命令。跳过后已保存的配置继续保留。
 
 ### 跨机器复制自定义配置
 

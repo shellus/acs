@@ -168,6 +168,7 @@ enum Confirm {
     Delete(String, Mode),
     Discard,
     Repair,
+    RestartDaemon { changed: bool },
     Launch,
 }
 #[derive(Debug, PartialEq)]
@@ -177,6 +178,7 @@ enum Effect {
     Login(String),
     Launch(bool),
     Repair,
+    RestartDaemon,
     EnvRefresh,
     EnvApply,
     EnvDoctor,
@@ -284,9 +286,16 @@ impl App {
         }
     }
     fn save(&mut self, d: &Draft) -> Result<()> {
-        self.session
+        let saved = self
+            .session
             .save_client(&self.session.view().revision, d, self.client)?;
+        self.offer_daemon_restart(saved.daemon_restart_recommended());
         Ok(())
+    }
+    fn offer_daemon_restart(&mut self, recommended: bool) {
+        if recommended {
+            self.confirm = Some(Confirm::RestartDaemon { changed: true });
+        }
     }
     fn reload(&mut self) -> Result<()> {
         self.session = Session::open(self.session.store.clone())?;
@@ -388,8 +397,7 @@ impl App {
             .clone();
         let mut draft = self.session.original.clone();
         draft.codex.library.official_proxy_url = Some(value);
-        self.session
-            .save_for(&self.session.view().revision, &draft, Agent::Codex)?;
+        self.save(&draft)?;
         let value = self
             .session
             .original
@@ -428,7 +436,7 @@ impl App {
                     Ok(()) => {
                         self.message = "官方代理已保存；y / Enter 继续登录".into();
                         self.error = false;
-                        if k.code == KeyCode::Enter {
+                        if k.code == KeyCode::Enter && self.confirm.is_none() {
                             return Effect::Login(self.login.take().unwrap().id);
                         }
                     }
@@ -556,7 +564,7 @@ impl App {
             }
             return Effect::None;
         }
-        if self.login.is_some() {
+        if self.login.is_some() && self.confirm.is_none() {
             return self.login_key(k);
         }
         if self.type_picker {
@@ -595,6 +603,14 @@ impl App {
             return Effect::None;
         }
         if let Some(c) = self.confirm.clone() {
+            if matches!(c, Confirm::RestartDaemon { .. }) {
+                self.confirm = None;
+                return if matches!(k.code, KeyCode::Enter | KeyCode::Char('y' | 'Y')) {
+                    Effect::RestartDaemon
+                } else {
+                    Effect::None
+                };
+            }
             if matches!(
                 k.code,
                 KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q')
@@ -635,7 +651,7 @@ impl App {
                             self.index = self.index.min(self.rows().len().saturating_sub(1));
                         }
                     }
-                    Confirm::Launch => {}
+                    Confirm::Launch | Confirm::RestartDaemon { .. } => {}
                 }
             }
             return Effect::None;
@@ -750,6 +766,9 @@ impl App {
                 self.result(r, hint);
             }
             KeyCode::Char('s') => self.confirm = Some(Confirm::Launch),
+            KeyCode::Char('b') if self.client.capabilities().daemon_restart => {
+                self.confirm = Some(Confirm::RestartDaemon { changed: false });
+            }
             KeyCode::Char('h') => {
                 if !self.client.capabilities().profiles {
                     self.result(
@@ -995,8 +1014,11 @@ fn run_tui(
             Effect::Login(id) => {
                 drop(guard.take());
                 match login_command(store.clone(), &id) {
-                    Ok(true) => app.result(Ok(()), "登录完成，已保存并设为当前"),
-                    Ok(false) => {
+                    Ok(Some(recommended)) => {
+                        app.result(Ok(()), "登录完成，已保存并设为当前");
+                        app.offer_daemon_restart(recommended);
+                    }
+                    Ok(None) => {
                         app.result(Ok(()), "已取消登录；已保存配置和代理保留，稍后按 l 登录")
                     }
                     Err(e) => app.result(Err(e), ""),
@@ -1042,6 +1064,14 @@ fn run_tui(
                             }
                         }
                     }
+                    Err(e) => app.result(Err(e), ""),
+                }
+            }
+            Effect::RestartDaemon => {
+                app.result(Ok(()), "正在重启 Codex app-server daemon…");
+                screen.draw(|f| view::draw(f, &app))?;
+                match acs_core::codex_daemon::restart(&store.roots) {
+                    Ok(outcome) => app.result(Ok(()), outcome.message()),
                     Err(e) => app.result(Err(e), ""),
                 }
             }
@@ -1315,6 +1345,42 @@ mod tests {
             assert!(prompt.proxy.value.is_char_boundary(prompt.proxy.cursor));
         }
     }
+    #[test]
+    fn daemon_restart_requires_confirmation_and_any_other_key_skips() {
+        let (_dir, mut app) = fixture();
+        assert_eq!(key(&mut app, KeyCode::Char('b')), Effect::None);
+        assert!(grid(&app, 80, 24).contains("正在运行的轮次"));
+        assert_eq!(key(&mut app, KeyCode::Enter), Effect::RestartDaemon);
+
+        app.ask_login(
+            app.session.original.codex.library.official_accounts[0]
+                .id
+                .clone(),
+        );
+        for confirm_key in [KeyCode::Char('y'), KeyCode::Enter, KeyCode::Char('x')] {
+            app.offer_daemon_restart(true);
+            let screen = grid(&app, 60, 20);
+            assert!(screen.contains("旧凭据或配置"));
+            assert!(screen.contains("其他键跳过"));
+            let effect = key(&mut app, confirm_key);
+            assert_eq!(
+                effect,
+                if confirm_key == KeyCode::Char('x') {
+                    Effect::None
+                } else {
+                    Effect::RestartDaemon
+                }
+            );
+            assert!(app.confirm.is_none());
+            assert!(app.login.is_some());
+        }
+        app.login = None;
+        for client in [Client::Claude, Client::Antigravity] {
+            app.client = client;
+            assert_eq!(key(&mut app, KeyCode::Char('b')), Effect::None);
+            assert!(app.confirm.is_none());
+        }
+    }
     fn keys() -> Vec<KeyEvent> {
         let mut keys: Vec<_> = (32u8..=126)
             .map(|b| KeyEvent::new(KeyCode::Char(b as char), KeyModifiers::NONE))
@@ -1428,6 +1494,11 @@ mod tests {
             }
             14 => app.help = true,
             15..=24 => environment_tests::set_state(&mut app, base, kind),
+            25 | 26 => {
+                app.confirm = Some(Confirm::RestartDaemon {
+                    changed: kind == 26,
+                });
+            }
             _ => unreachable!(),
         }
         app
@@ -1451,7 +1522,9 @@ mod tests {
         let keys = keys();
         let sizes = [(120, 32), (80, 24), (60, 20), (20, 8), (1, 1), (0, 0)];
         for client in Client::ALL {
-            let kinds: Vec<usize> = if client.capabilities().profiles {
+            let kinds: Vec<usize> = if client.capabilities().daemon_restart {
+                (0..27).collect()
+            } else if client.capabilities().profiles {
                 (0..25).collect()
             } else {
                 vec![0, 6, 9, 11, 14]

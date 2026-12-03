@@ -26,22 +26,48 @@ fn load(state: tauri::State<State>) -> Result<View, String> {
     *guard = Some(session);
     Ok(view)
 }
+#[derive(serde::Serialize)]
+struct SaveResult {
+    view: View,
+    restart_recommended: bool,
+}
+
 #[tauri::command]
-fn save(
-    state: tauri::State<State>,
+async fn save(
+    app: tauri::AppHandle,
     revision: String,
     draft: Draft,
     agent: Client,
-) -> Result<View, String> {
-    let mut guard = state
-        .session
-        .try_lock()
-        .map_err(|_| "操作正在执行".to_string())?;
-    guard
-        .as_mut()
-        .ok_or("请先读取配置")?
-        .save_client(&revision, &draft, agent)
-        .map_err(|e| failure(&state, "保存配置", format!("{e:#}")))
+) -> Result<SaveResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<State>();
+        let view = state
+            .session
+            .try_lock()
+            .map_err(|_| "操作正在执行".to_string())?
+            .as_mut()
+            .ok_or("请先读取配置")?
+            .save_client(&revision, &draft, agent)
+            .map_err(|e| failure(&state, "保存配置", format!("{e:#}")))?;
+        Ok(SaveResult {
+            restart_recommended: view.daemon_restart_recommended(),
+            view,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn restart_app_server(app: tauri::AppHandle) -> Result<&'static str, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<State>();
+        acs_core::codex_daemon::restart(&state.store.roots)
+            .map(|outcome| outcome.message())
+            .map_err(|e| failure(&state, "重启 Codex app-server daemon", format!("{e:#}")))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 async fn launch(
@@ -159,6 +185,7 @@ fn main() {
             save,
             launch,
             repair,
+            restart_app_server,
             close,
             open_download
         ])
