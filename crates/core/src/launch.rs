@@ -661,16 +661,23 @@ mod tests {
         .unwrap();
         spawn_antigravity_with(&plan, |_| Ok(false)).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !out.is_file() || std::fs::read_to_string(&out).unwrap_or_default().is_empty() {
+        let text = loop {
+            if let Ok(text) = std::fs::read_to_string(&out) {
+                if text
+                    .lines()
+                    .last()
+                    .is_some_and(|line| line.starts_with("ARGS="))
+                    && text.ends_with('\n')
+                {
+                    break text;
+                }
+            }
             assert!(
                 std::time::Instant::now() < deadline,
-                "antigravity probe did not write output"
+                "antigravity probe did not finish writing output"
             );
             std::thread::sleep(std::time::Duration::from_millis(30));
-        }
-        // Small settle time on Windows cmd redirection
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        let text = std::fs::read_to_string(&out).unwrap();
+        };
         assert!(text.contains("HTTP=http://127.0.0.1:7890"), "{text}");
         assert!(text.contains("HTTPS=http://127.0.0.1:7890"), "{text}");
         assert!(text.contains("NO=localhost,127.0.0.1,::1"), "{text}");
