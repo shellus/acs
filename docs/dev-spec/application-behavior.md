@@ -22,6 +22,7 @@ AGS 的环境管理职责已合并到共享核心，独立执行器退役；账�
 | `claude` | `CLAUDE_CONFIG_DIR`，默认 `~/.claude` | `settings.json`、`.credentials.json` |
 | `claude_json` | 随 `CLAUDE_CONFIG_DIR`，默认 `~/.claude.json` | 只管理 `oauthAccount` 字段 |
 | `claude_desktop` | `ACS_CLAUDE_DESKTOP_DIR`，默认桌面版 `Claude-3p` 数据目录 | `claude_desktop_config.json` 的 `deploymentMode`、`configLibrary/_meta.json` 与 acs 条目 |
+| `antigravity` | `ACS_ANTIGRAVITY_DIR`（仅隔离/测试使用）；生产走系统凭据存储 | Antigravity 桌面版与 `agy` CLI 共用的 `gemini:antigravity` 登录凭据（隔离模式下为 `credential.json`） |
 
 `Roots::under(dir)` 是测试与 GUI 自动化的隔离入口，禁止落到真实用户目录。
 
@@ -42,13 +43,15 @@ AGS 的环境管理职责已合并到共享核心，独立执行器退役；账�
 
 ## 配置和认证
 
-顶层客户端由 `Client` 枚举（`Codex`、`Claude`、`Antigravity`）与 `Capabilities` 能力声明统一建模；三个客户端处于同一层级、各自独立生效。`Agent` 枚举保持只含 `Codex` 与 `Claude`，供 `environment`（YAML 严格解析、`Agent::ALL`、npm 安装/卸载与 Skills 部署）、`transfer`、`AgentDraft` 与 `CustomFields` 使用，从类型层面保证环境功能仍只支持 Codex 与 Claude 并拒绝未知 Agent。
+顶层客户端由 `Client` 枚举（`Codex`、`Claude`、`Antigravity`）与 `Capabilities` 能力声明（`official_accounts`、`custom_api`、`proxy`、`cli_launch`、`desktop_launch`、`oauth_login`、`daemon_restart`、`history_repair`、`download_links`）统一建模；三个客户端处于同一层级、各自独立生效。`Agent` 枚举保持只含 `Codex` 与 `Claude`，供 `environment`（YAML 严格解析、`Agent::ALL`、npm 安装/卸载与 Skills 部署）、`transfer`、`AgentDraft` 与 `CustomFields` 使用，从类型层面保证环境功能仍只支持 Codex 与 Claude 并拒绝未知 Agent。
 
-GUI 草稿同时持有 Codex、Claude 与 Antigravity 的草稿，切换客户端只切显示，全部客户端的编辑一起参与“未保存修改”判断，共用同一套 `save` / `launch` 流程。GUI 保存请求显式携带当前 `Client`；核心 `Session::save_client` 校验和应用当前客户端，以及其余客户端中实际修改过的草稿。未改动的其他客户端不重写、不因其地址或认证校验失败阻塞当前保存；保存 Antigravity 时只更新 `profiles.json` 中的 `antigravity.proxy_url`，不触碰 Codex 与 Claude 的目标文件和快照。
+GUI 草稿同时持有 Codex、Claude 与 Antigravity 的草稿，切换客户端只切显示，全部客户端的编辑一起参与“未保存修改”判断，共用同一套 `save` / `launch` 流程。GUI 保存请求显式携带当前 `Client`；核心 `Session::save_client` 校验和应用当前客户端，以及其余客户端中实际修改过的草稿。未改动的其他客户端不重写、不因其地址或认证校验失败阻塞当前保存；保存 Antigravity 时只更新 `profiles.json` 的 `antigravity` 段与按需更新 Antigravity 登录凭据，不触碰 Codex 与 Claude 的目标文件和快照。
 
-既有 `profiles.json` 不包含 `antigravity` 字段时默认按空代理读取。Antigravity 当前能力为 `proxy` 与 `desktop_launch`（不含 `profiles`、`cli_launch`、`oauth_login`、`history_repair`、`download_links`）：不具备的能力不在 GUI / TUI 中显示或放占位控件，CLI 对不支持的操作直接返回明确错误，不落到 Codex / Claude 逻辑。Antigravity 不写自身文件、系统代理或用户环境变量，也不借用 Codex / Claude 代理；`import-custom` 保留本机 `antigravity` 字段，`export-custom` 不导出该字段。
+既有 `profiles.json` 不包含 `antigravity` 字段或仅包含 `proxy_url` 时默认按空账号列表读取。Antigravity 当前能力为 `official_accounts`、`proxy` 与 `desktop_launch`（不含 `custom_api`、`cli_launch`、`oauth_login`、`daemon_restart`、`history_repair`、`download_links`）：不具备的能力不在 GUI / TUI 中显示或放占位控件，CLI 对不支持的操作直接返回明确错误，不落到 Codex / Claude 逻辑。`import-custom` 保留本机 `antigravity` 段并把其账号 ID 纳入全局唯一检查，`export-custom` 不导出该段。
 
-统一启动管线由 `Session::launch_for` 与 `launch::Launch` 驱动，共用 `apply_proxy` 将校验后的代理注入 `Plan`：Antigravity 代理非空时同时传递 `--proxy-server=<proxy>` 与 `proxy_variables`（`HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`、`NO_PROXY=localhost,127.0.0.1,::1`、`NODE_USE_ENV_PROXY=1`），代理为空时两者均不添加；不修改父进程环境。Antigravity 仅支持桌面版启动，`Launch::plan` 拒绝非桌面模式。启动前执行进程运行检测（Windows 通过 `CreateToolhelp32Snapshot`/`Process32FirstW`/`Process32NextW`，macOS 通过 `/bin/ps -A -o pid=,comm=`，Linux 读取 `/proc/<pid>/exe` 回退 `comm`，均排除自身 PID）：若目标进程已在运行，不停止它并阻止启动；若运行检测本身失败，采取 fail-closed 策略阻止启动并报错，避免已运行的 Electron 单实例静默忽略新代理参数且让 GUI 误退出。
+Antigravity 桌面版（2.x）与 `agy` CLI 共用同一份 Go `codeassistclient` / `go-keyring` 登录凭据（`service = "gemini"`、`user = "antigravity"`）：Windows 保存在凭据管理器通用凭据（`TargetName = "gemini:antigravity"`、`UserName = "antigravity"`，明文 UTF-8 JSON），macOS 保存在 Keychain 通用密码（经 `/usr/bin/security -i` stdin `-X <hex>` 写入，token 不入命令行参数），Linux 保存在 D-Bus Secret Service（经 `secret-tool` 读写；无 D-Bus/密钥环时读取返回无凭据以不阻断 Codex/Claude，写入报明确错误）。凭据访问通过可替换 `CredentialBackend` trait 抽象：`Store::new`（测试与 `--root`）和设置了 `ACS_ANTIGRAVITY_DIR` 的 GUI 自动化统一使用隔离文件后端 `credential.json` 与空进程检测，绝不触碰本机真实凭据管理器。凭据纳入 `Store::targets()`（`Lens::AntigravityCredential`），与 `profiles.json` 共享基线、外部修改检测、`operation.lock` 与失败逆序回滚；无账号时保存代理不触碰活动凭据；当活动凭据将发生变化时，核心通过可替换守卫校验 `Antigravity`、`language_server` 与 `agy` 均未运行（检测失败 fail-closed），避免与运行中进程冲突。凭据解析与写入错误严禁包含原始字节或 token。
+
+统一启动管线由 `Session::launch_for` 与 `launch::Launch` 驱动，启动 Antigravity 前校验活动凭据与当前选中账号快照一致，共用 `apply_proxy` 将校验后的代理注入 `Plan`：Antigravity 代理非空时同时传递 `--proxy-server=<proxy>` 与 `proxy_variables`（`HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`、`NO_PROXY=localhost,127.0.0.1,::1`、`NODE_USE_ENV_PROXY=1`），代理为空时两者均不添加；不修改父进程环境或系统代理，也不影响 `agy` CLI。Antigravity 仅支持桌面版启动，`Launch::plan` 拒绝非桌面模式。启动前执行进程运行检测（Windows 通过 `CreateToolhelp32Snapshot`/`Process32FirstW`/`Process32NextW`，macOS 通过 `/bin/ps -A -o pid=,comm=`，Linux 读取 `/proc/<pid>/exe` 回退 `comm`，均排除自身 PID）：若目标进程已在运行，不停止它并阻止启动；若运行检测本身失败，采取 fail-closed 策略阻止启动并报错，避免已运行的 Electron 单实例静默忽略新代理参数且让 GUI 误退出。
 
 快照包含目标文件原始字节和缺失状态，revision 使用长度分隔的 SHA-256。保存前整体核对，并在逐文件替换前再次核对。同目录临时文件 flush/sync 后原子替换，失败逆序恢复。外部再次改变已写文件时不覆盖，报告回滚错误。
 
@@ -102,15 +105,15 @@ LoginRoute 使用 reqwest 同一 hyper-util Matcher 解析并冻结默认传输�
 
 ## 验证范围
 
-- 核心：Claude 桌面版 3P/1P 同步、用户条目保留、幂等与外部切换阻止启动、8 位 ID 与跨客户端/模式唯一性、保存/启动分离、目标文件外部变化、写入失败逐点回滚、快照往返、已有账号登录捕获与退出、未知账号不自动创建、部分凭据阻止、外部 API 归属、代理校验/幂等/父环境隔离、自定义 API 按配置代理与域名阻断取舍、Antigravity 作为第三客户端的能力声明/旧配置库兼容/代理独立保存与清空/启动计划与子进程环境变量传递/进程运行检测与检测失败 fail-closed 阻止/环境 Agent 拒绝 `antigravity`、路由冲突、备份/WAL、幂等、多数据库与文件失败回滚。
-- CLI：实际二进制三个客户端的增改删/代理/列表/桌面启动计划、ID 前缀定位、歧义与未知目标报错、代理读写隔离、Antigravity 不支持命令与环境命令明确报错、修复确认。
+- 核心：Claude 桌面版 3P/1P 同步、用户条目保留、幂等与外部切换阻止启动、8 位 ID 与跨客户端/模式唯一性（含 Antigravity）、保存/启动分离、目标文件外部变化、写入失败逐点回滚（含 Antigravity 凭据目标）、快照往返、已有账号登录捕获与退出、未知账号不自动创建、部分凭据阻止、外部 API 归属、代理校验/幂等/父环境隔离、自定义 API 按配置代理与域名阻断取舍、Antigravity 作为第三客户端的能力声明/旧配置库兼容/官方账号归属切换退出与删除/运行进程与 fail-closed 守卫/凭据写入失败回滚与零令牌泄漏/代理独立保存与清空/启动计划与子进程环境变量传递/环境 Agent 拒绝 `antigravity`、路由冲突、备份/WAL、幂等、多数据库与文件失败回滚。
+- CLI：实际二进制三个客户端的增改删/代理/列表/桌面启动计划、ID 前缀定位、歧义与未知目标报错、代理读写隔离、Antigravity 官方账号全流程及不支持命令与环境命令明确报错、修复确认。
 - OAuth：随机 PKCE/授权链接、回调地址和重复参数、state、授权拒绝、本地假 token 服务的表单交换、凭据格式与选中项、失败不落盘和授权期间外部变化；不请求真实 token 端点。
-- TUI：无真实终端的按键 / 状态与 TestBackend 字符缓冲区断言，覆盖导航不写入、未改取消、脏表单确认、失败保留字段、Antigravity 代理编辑与桌面启动确认、Unicode 光标和宽 / 80 列 / 窄屏渲染；另在隔离伪终端验收实际字符网格、终端退出恢复与子进程退出码。
+- TUI：无真实终端的按键 / 状态与 TestBackend 字符缓冲区断言，覆盖导航不写入、未改取消、脏表单确认、失败保留字段、Antigravity 官方账号增改删切与代理编辑和桌面启动确认、Unicode 光标和宽 / 80 列 / 窄屏渲染；另在隔离伪终端验收实际字符网格、终端退出恢复与子进程退出码。
 - TUI 覆盖性回归：三个客户端（按能力覆盖对应状态）、120 余种支持按键逐一执行并渲染，另对每种状态执行 4 组固定种子的 96 步序列；每步检查所有 Input 的字符边界，并覆盖零尺寸及极小窗口。Unix 测试用独立测试二进制在真实 PTY 中 panic，断言终端属性恢复且离开备用屏幕 / 显示光标先于 panic 输出；探针仅存在于 cfg(test)。
 - PTY 探针由持续存活的会话控制进程检查恢复属性，避免 macOS 在会话首进程退出后撤销终端。读取必须处理 EOF 并有硬超时；macOS 比较时只排除内核恢复 ICANON 后自动设置的 PENDIN 状态位，其他终端属性严格相等（依据 [Apple XNU tty 驱动](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/tty.c)）。
-- 自定义迁移：官方令牌不导出、未知字段保留、本机 Antigravity 代理保留、活动目标原字节不变、相同配置选中、不同配置独立保留、重复导入幂等、错误输入不落盘。
-- Web 界面：三客户端草稿独立、Antigravity 按能力隐藏未支持控件、失败与重试、三个关闭入口、修复确认、浅深色、默认与最小窗口和大文本。
-- Windows 正式 GUI：fixture、实际 IPC、三客户端保存与外部冲突、取消关闭和 Esc、退出记住窗口几何与再次打开按记住尺寸还原；脚本不进入正式二进制。
+- 自定义迁移：官方令牌不导出、未知字段保留、本机 Antigravity 账号与代理保留、活动目标原字节不变、相同配置选中、不同配置独立保留、重复导入幂等、错误输入不落盘。
+- Web 界面：三客户端草稿独立、Antigravity 官方账号管理与按能力隐藏未支持控件、失败与重试、三个关闭入口、修复确认、浅深色、默认与最小窗口和大文本。
+- Windows 正式 GUI：隔离 fixture（含 `ACS_ANTIGRAVITY_DIR`）、实际 IPC、三客户端保存与外部冲突、Antigravity 账号新增保存与重新读取归属、取消关闭和 Esc、退出记住窗口几何与再次打开按记住尺寸还原；脚本不进入正式二进制。
 
 CI 在三个系统运行核心/CLI 回归，构建 Windows/macOS GUI。构建和 fixture 测试不等同于真实账号联网或真实客户端启动验证。
 
@@ -136,3 +139,4 @@ Windows 常规测试验证参数转义、环境传递、父环境不变和目标
 - 窗口打开后的 OAuth 刷新会触发外部变更阻止，需重新读取。
 - Windows 商店包回退依赖系统 Windows PowerShell 与 Appx 模块；系统策略禁止辅助进程或包激活时明确报错。
 - macOS 真实 Codex 启动、联网、菜单和多显示器仍需对应机器实测；无发布凭据时不声称完成 Apple 签名/公证。
+- Antigravity 凭据存储的 macOS Keychain（`service="gemini"`, `account="antigravity"`）与 Linux `secret-tool` 后端依据 `zalando/go-keyring` 协议实现，尚未在真实 macOS / Linux Antigravity 实例上端到端实测；无 D-Bus 桌面密钥环的纯终端 Linux 服务器上 `agy` 自身可能使用内部文件回退存储，acs 当前不直接读写该未公开回退文件（可通过 `ACS_ANTIGRAVITY_DIR` 隔离测试）。

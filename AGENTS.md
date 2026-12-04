@@ -10,7 +10,7 @@
 - “关闭”、标题栏关闭和 Esc 共用未保存修改检查；关闭不撤销已保存配置。保存与启动前校验目标文件读取基线，冲突时保留草稿并阻止覆盖；启动不得使用配置库 Key 补足活动认证。
 - Electron 外壳的 OpenAI 云端域名阻断不能影响内置 Codex app-server 对自定义 API 的访问；阻断只用于直连的自定义 API，配置了代理时以代理代替阻断。
 - CLI 终端入口使用备用屏幕全屏 TUI，退出、错误、panic 和 Ctrl+C 必须恢复终端。界面导航不落盘；就地表单仅在保存时落盘，未改动的表单取消不确认。OAuth 必须临时退出全屏，以独占一行的纯文本输出完整授权链接，完成后返回。非终端无参继续输出列表，子命令保留非交互语义。
-- CLI 新增先使用独立的官方 / API 二选一控件，类型不得作为文本输入；官方账号表单只有名称。新增 Codex 官方账号保存后进入登录确认，支持就地保存官方代理再登录；Claude 官方账号仅提示在终端运行 `claude /login`，并说明桌面版登录不共享给命令行。程序替换输入内容时重建 Input，输入操作与渲染都须保证 UTF-8 光标边界安全。
+- CLI 新增在同时支持官方账号与自定义 API 的客户端先使用独立的官方 / API 二选一控件，类型不得作为文本输入；仅支持官方账号的客户端（Antigravity）直接进入名称表单；官方账号表单只有名称。新增 Codex 官方账号保存后进入登录确认，支持就地保存官方代理再登录；Claude 官方账号仅提示在终端运行 `claude /login`，并说明桌面版登录不共享给命令行；Antigravity 官方账号提示在桌面版或终端运行 `agy` 登录，并说明桌面版与 `agy` CLI 共用凭据。程序替换输入内容时重建 Input，输入操作与渲染都须保证 UTF-8 光标边界安全。
 
 ## Agent 环境
 
@@ -29,9 +29,9 @@
 - 模式切换更新 `config.toml`、`auth.json` 与本机 `~/.acs/profiles.json`；切换 Tab 不落盘，保存或切换模式不得隐式修复历史对话。
 - Codex 官方模式支持 acs 核心的 PKCE 授权链接与粘贴完整回调 URL 登录，也可由官方客户端登录；后续 OAuth 刷新仍由官方客户端负责。Claude 登录与刷新由官方客户端负责。回调须严格校验地址及 state，换 token 与保存失败不得留下半写凭据，不记录回调 code 或 token。官方启动不得携带域名阻断或自定义 API 环境变量；仅凭本地凭证存在不得声称账号有效。
 - 所有 OAuth 入口在授权链接前显示实际换令牌代理：官方代理优先，未设置时按普通 HTTP 客户端的环境 / 系统代理发现并遵守 NO_PROXY，无可用路线才直连。路线在开始时冻结，显示与实际请求须一致，不隐式使用其他模式的代理。空官方代理给出地区限制提示；地区不支持错误指向登录确认的 p 和 CLI proxy 命令，服务端正文与凭据不进入错误日志。
-- 顶层客户端通过 `Client` 枚举（Codex、Claude、Antigravity）和 `Capabilities` 能力声明统一建模，在 GUI、CLI、TUI 中处于同一层级并共用选择、草稿、未保存检查、保存和启动流程。`Agent` 枚举保持只含 Codex 与 Claude，供账号/API 配置库、自定义配置迁移和 Agent 环境使用；环境功能必须仍只支持 Codex 与 Claude，拒绝未知 Agent。
-- Antigravity 当前仅具备独立 HTTP 代理配置和桌面版启动两项能力，不提供账号、自定义 API、登录、历史修复、环境/npm 管理或配置导入导出；不具备的能力在 GUI/TUI 中不出现，不放占位控件，CLI 对不支持的操作返回明确错误。
-- Antigravity 代理保存在 `~/.acs/profiles.json` 的 `antigravity.proxy_url`（兼容无该字段的既有配置库）；保存 Antigravity 不改动 Codex / Claude 的活动配置与快照，不借用它们的代理，不修改 Antigravity 自身文件、系统代理或用户环境变量。非空代理启动时同时注入 `--proxy-server` 与代理环境变量（`NO_PROXY` 覆盖 `localhost,127.0.0.1,::1`），空代理时两者都不添加；启动前检测进程运行状态，已在运行时不停止它并阻止启动，检测失败采用 fail-closed 策略阻止启动。
+- 顶层客户端通过 `Client` 枚举（Codex、Claude、Antigravity）和 `Capabilities` 能力声明统一建模（区分 `official_accounts` 与 `custom_api`），在 GUI、CLI、TUI 中处于同一层级并共用选择、草稿、未保存检查、保存和启动流程。`Agent` 枚举保持只含 Codex 与 Claude，供自定义 API 表单、自定义配置迁移和 Agent 环境使用；环境功能必须仍只支持 Codex 与 Claude，拒绝未知 Agent。
+- Antigravity 具备官方账号管理与切换、独立 HTTP 代理配置和桌面版启动三项能力，不提供自定义 API、内置 OAuth、历史修复、环境/npm 管理或自定义配置导入导出；不具备的能力在 GUI/TUI 中不出现，不放占位控件，CLI 对不支持的操作返回明确错误。
+- Antigravity 官方账号库与代理保存在 `~/.acs/profiles.json` 的 `antigravity` 段（`official_accounts`、`selected_official`、`proxy_url`，兼容仅含 `proxy_url` 或无该段的既有配置库），配置 ID 与 Codex / Claude 全局唯一；登录由 Antigravity 桌面版或 `agy` CLI 自身完成，两者共用系统凭据存储中的 `gemini:antigravity`（Windows 凭据管理器通用凭据、macOS Keychain、Linux Secret Service），切换账号时统一切换两者，仅凭本地凭据存在不得声称账号有效。凭据变更纳入 `Store` 基线、外部修改检测、操作锁与多目标失败回滚，且变更前须校验 Antigravity 桌面版（`Antigravity`/`language_server`）与 `agy` CLI 均未运行（检测失败 fail-closed）；凭据与 token 不进入日志或错误信息。保存 Antigravity 不改动 Codex / Claude 的活动配置与快照，不借用它们的代理，不修改系统代理或用户环境变量；代理仅用于从 acs 启动桌面版，不影响 `agy` CLI。非空代理启动时同时注入 `--proxy-server` 与代理环境变量（`NO_PROXY` 覆盖 `localhost,127.0.0.1,::1`），空代理时两者都不添加；启动前检测进程运行状态，已在运行时不停止它并阻止启动（检测失败 fail-closed）。
 - 官方代理按客户端保存在 `official_proxy_url`，自定义 API 代理按配置保存在 `custom_proxy_url`；当前模式生效的代理同步到 Codex `.env` 的 `ACS PROXY` 标记区块和 Claude `settings.json` 的 env，并注入桌面启动参数和子进程环境。不得修改 Windows 系统代理或用户环境变量；生效代理为空时只移除管理区块或键，保留原有内容。回归覆盖地址校验、父进程环境不变、幂等、禁用、模式保留、异常标记预检及包含 `.env` 的目标文件保存失败回滚。
 - 切换前保留当前凭证及各模式模型设置，官方退出登录后不得恢复旧令牌。多文件保存失败必须尝试恢复原状态并阻止启动。
 - 认证类型由 `auth.json` 决定，不写入 `forced_login_method`；存在显式限制时提示冲突。`cli_auth_credentials_store` 默认不写，已有 `file` 保留，其他显式存储方式提示冲突。
@@ -48,7 +48,7 @@
 
 - 不得把真实 API Key、API 地址、账号、本机路径或 Codex 配置提交到仓库。
 - README 截图只能捕获应用窗口，并使用隔离 fixture 与明显的 `example` 占位值；不得包含桌面背景、终端、用户名或真实配置。`docs/images/*.png` 取自 `npm test` 输出的 `.impeccable/review/<默认窗口宽>-<模式>.png`，界面布局变更后必须同步替换，不保留与当前界面不符的图片。
-- Rust 测试显式传入临时 Store；正式 GUI 自动化必须设置 `ACS_HOME`、`CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`ACS_CLAUDE_DESKTOP_DIR` 并指向隔离 fixture，禁止测试读取真实用户目录。
+- Rust 测试显式传入临时 Store；正式 GUI 自动化必须设置 `ACS_HOME`、`CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`ACS_CLAUDE_DESKTOP_DIR`、`ACS_ANTIGRAVITY_DIR` 并指向隔离 fixture，禁止测试读取真实用户目录或真实系统凭据管理器。
 - 测试入口放在 Rust tests 或 `#[cfg(test)]` 中，不得进入正式 EXE，不得添加运行时测试后门。
 - TUI 的状态、按键与缓冲区渲染测试不依赖真实终端；发布前在隔离 fixture 的伪终端核对宽屏、80 列、窄屏、表单、错误、确认与帮助的字符网格。真实配置迁移前备份，验证导入字段及活动文件字节，敏感值只经文件传输，临时传输文件用完删除。
 - TUI 回归遍历每个状态的全部支持按键及固定种子的随机序列，断言光标为合法 UTF-8 边界并渲染小尺寸窗口；Unix 使用测试二进制的独立 PTY panic 探针验证恢复发生在错误输出前。探针仅位于 cfg(test)，不添加正式程序的 panic 触发入口。

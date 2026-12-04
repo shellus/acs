@@ -2,11 +2,11 @@
 
 ## 配置目录
 
-本程序自己的目录由 `ACS_HOME` 决定，默认 `~/.acs`；被管理的客户端目录由 `CODEX_HOME`（默认 `~/.codex`）、`CLAUDE_CONFIG_DIR`（默认 `~/.claude` 与 `~/.claude.json`）、`ACS_CLAUDE_DESKTOP_DIR`（默认为 Claude 桌面版的 `Claude-3p` 数据目录：Windows `%LOCALAPPDATA%\Claude-3p`，macOS `~/Library/Application Support/Claude-3p`，Linux `~/.config/Claude-3p`）决定。CLI 的 `--root` 把全部目录一起放到指定目录下，用于隔离测试。
+本程序自己的目录由 `ACS_HOME` 决定，默认 `~/.acs`；被管理的客户端目录由 `CODEX_HOME`（默认 `~/.codex`）、`CLAUDE_CONFIG_DIR`（默认 `~/.claude` 与 `~/.claude.json`）、`ACS_CLAUDE_DESKTOP_DIR`（默认为 Claude 桌面版的 `Claude-3p` 数据目录：Windows `%LOCALAPPDATA%\Claude-3p`，macOS `~/Library/Application Support/Claude-3p`，Linux `~/.config/Claude-3p`）决定。Antigravity 登录凭据默认读写系统凭据存储（`gemini:antigravity`），设置 `ACS_ANTIGRAVITY_DIR` 时改为读写该目录下的 `credential.json` 用于隔离测试。CLI 的 `--root` 把全部目录（含 Antigravity 隔离目录）一起放到指定目录下。
 
 | 文件 | 归属 | 用途 |
 | --- | --- | --- |
-| `~/.acs/profiles.json` | 本程序 | Codex / Claude 的账号、API 配置、提供者快照与代理偏好，以及 Antigravity 的启动代理 |
+| `~/.acs/profiles.json` | 本程序 | Codex / Claude 的账号、API 配置、提供者快照与代理偏好，以及 Antigravity 的官方账号快照与桌面启动代理 |
 | `~/.acs/window.json` | 本程序 | 桌面窗口的尺寸、位置与最大化状态，仅本机有效 |
 | `~/.acs/logs/acs.log` | 本程序 | 操作失败诊断 |
 | `~/.acs/backups_state/provider-sync` | 本程序 | 历史修复前的 rollout 与 SQLite 一致性备份 |
@@ -19,6 +19,7 @@
 | `Claude-3p/claude_desktop_config.json` 的 `deploymentMode` | Claude 桌面版 | `3p` 使用自定义 API，`1p` 使用官方账号；其余字段不参与基线 |
 | `Claude-3p/configLibrary/_meta.json` | Claude 桌面版 | 3P 配置条目列表与 `appliedId` |
 | `Claude-3p/configLibrary/00000000-0000-4000-8000-000000000ac5.json` | Claude 桌面版 | acs 管理的网关地址、Key 与模型 |
+| 系统凭据 `gemini:antigravity`（隔离模式为 `ACS_ANTIGRAVITY_DIR/credential.json`） | Antigravity 桌面版与 `agy` CLI | Antigravity 官方登录凭据，桌面版与 `agy` CLI 共用 |
 
 配置和备份包含私人凭据，不进入源码仓库。
 
@@ -38,7 +39,7 @@ Claude 桌面版不读取 `settings.json` 的 `ANTHROPIC_*`，自定义 API 通�
 
 Codex 桌面版在自定义 API 模式直连时阻断 Electron 外壳的 OpenAI 云端域名，避免请求长时间卡住；该配置设置了代理时改为通过代理访问，不再阻断。
 
-Antigravity 作为与 Codex、Claude 并列的第三个客户端，当前提供独立 HTTP 代理设置与桌面版启动两项能力，不提供官方账号、自定义 API、历史修复或下载入口。代理非空时，启动时同时注入 `--proxy-server` 与 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`（覆盖 `localhost,127.0.0.1,::1`）及 `NODE_USE_ENV_PROXY=1`；代理留空时两者都不注入。该代理仅用于从 acs 启动桌面版，不影响 agy CLI；acs 不借用 Codex 或 Claude 的代理，也不修改系统代理、用户环境变量或 Antigravity 自身文件。若 Antigravity 已在运行，点击“启动”不会停止它，而是提示先完全退出（含托盘或后台进程）再启动。
+Antigravity 作为与 Codex、Claude 并列的第三个客户端，提供官方账号管理与切换、独立 HTTP 代理设置与桌面版启动三项能力，不提供自定义 API、内置 OAuth、历史修复或下载入口。Antigravity 桌面版与 `agy` CLI 共用系统凭据存储中的 `gemini:antigravity`（Windows 凭据管理器、macOS Keychain、Linux Secret Service）：在 acs 中添加新账号并保存后会清空活动凭据，随后在 Antigravity 桌面版或终端运行 `agy` 登录，再次打开或重新读取时 acs 会自动将该凭据归属到当前选中账号；切换到其他已登录账号并保存即可恢复对应快照，同步作用于桌面版与 `agy` CLI。修改或切换凭据前须先完全退出 Antigravity 桌面版（含托盘与后台进程）与 `agy` CLI，进程仍在运行或检测失败时会阻止修改。代理非空时，启动桌面版同时注入 `--proxy-server` 与 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`（覆盖 `localhost,127.0.0.1,::1`）及 `NODE_USE_ENV_PROXY=1`；代理留空时两者都不注入。该代理仅用于从 acs 启动桌面版，不影响 `agy` CLI；acs 不借用 Codex 或 Claude 的代理，也不修改系统代理或用户环境变量。若 Antigravity 已在运行，点击“启动”不会停止它，而是提示先完全退出再启动。
 
 窗口尺寸、位置和最大化状态在退出时记住，下次打开按记住的几何还原；记住的位置不在任何显示器上时改由系统摆放。最大化或最小化期间的尺寸不覆盖手动调整过的还原尺寸。
 
@@ -46,28 +47,28 @@ Antigravity 作为与 Codex、Claude 并列的第三个客户端，当前提供�
 
 ## CLI
 
-修改命令会保存，但不自动启动；只有全屏界面的 `s` 或 `run` 会启动客户端。`--agent` 是全局参数（可选 `codex`、`claude`、`antigravity`），`ls` 用它过滤，TUI 用它选择初始客户端，`run` 和 `proxy` 用它选客户端（默认 Codex）。对 Antigravity 执行不支持的配置、登录、修复或迁移命令会明确报错；`env` 与 `agent` 子命令仍只接受 Codex 和 Claude。
+修改命令会保存，但不自动启动；只有全屏界面的 `s` 或 `run` 会启动客户端。`--agent` 是全局参数（可选 `codex`、`claude`、`antigravity`），`ls` 用它过滤，TUI 用它选择初始客户端，`run` 和 `proxy` 用它选客户端（默认 Codex）。Antigravity 支持 `add antigravity official <名称>`、`use`、`mv`、`rm`、`ls`、`proxy` 与 `run`；对其执行自定义 API、登录、修复或自定义迁移命令会明确报错；`env` 与 `agent` 子命令仍只接受 Codex 和 Claude。
 
 ### 全屏 TUI
 
-stdin 和 stdout 都是终端时，直接运行 `acs` 进入备用屏幕的全屏 TUI；任一被管道或重定向时，无参仍输出 `ls`。顶栏显示版本及 Codex、Claude、Antigravity 各自当前状态摘要；Codex / Claude 左栏按官方账号 / 自定义 API 分组，`*` 标记活动配置，`>` 和高亮标记仅供查看的选择，右栏即时显示全部字段、登录状态、代理与核心校验提示；Antigravity 展示独立代理配置、启动注入说明与运行提示。低于 80 列时列表与详情上下排列，表单占满正文，不横向折行列表。窗口尺寸变化即时重排。`NO_COLOR` 禁用颜色，文本标记与反显仍能区分状态。
+stdin 和 stdout 都是终端时，直接运行 `acs` 进入备用屏幕的全屏 TUI；任一被管道或重定向时，无参仍输出 `ls`。顶栏显示版本及 Codex、Claude、Antigravity 各自当前状态摘要；左栏按官方账号 / 自定义 API 分组，`*` 标记活动配置，`>` 和高亮标记仅供查看的选择，右栏即时显示全部字段、登录状态、代理与核心校验提示（Antigravity 无账号时展示代理与启动说明）。低于 80 列时列表与详情上下排列，表单占满正文，不横向折行列表。窗口尺寸变化即时重排。`NO_COLOR` 禁用颜色，文本标记与反显仍能区分状态。
 
 | 按键 | 操作 |
 | --- | --- |
 | ↑↓ / j k | 移动高亮配置，不落盘 |
 | ←→ / Tab / Shift+Tab | 在 Codex、Claude、Antigravity 和环境页之间切换 |
 | v / F3 | 进入环境页并刷新 |
-| Enter | 设为当前并立即保存（Antigravity 为编辑代理），不启动 |
-| e / n / c / r | 编辑 / 新增 / 复制 / 改名（Antigravity 仅 `e` 编辑代理） |
-| d / l / s / p | 删除 / Codex 官方登录 / 显式启动 / 客户端代理（官方 / Antigravity） |
+| Enter | 设为当前并立即保存，不启动 |
+| e / n / c / r | 编辑 / 新增 / 复制自定义 API / 改名（Antigravity 不支持 `c`） |
+| d / l / s / p | 删除 / Codex 官方登录 / 显式启动 / 客户端代理（官方 / Antigravity 桌面版） |
 | / / ? / R | 过滤 / 帮助 / 重新读取 |
 | h | 确认后备份并修复 Codex 历史，显示真实进度 |
 | b | 确认后重启正在运行的 Codex app-server daemon |
 | q / Esc / Ctrl+C | 退出并恢复终端；表单中 Esc 取消编辑 |
 
-按 `n` 首先显示“官方账号 / 自定义 API”二选一控件，←→ / ↑↓ / Tab 或 1 / 2 选择，Enter 继续，Esc 取消。随后在详情区就地填写表单；官方账号只需名称，自定义 API 填写地址、Key 等字段。↑↓ / Tab 移动字段，直接输入，←→ 移动光标，Home/End 到首尾，Ctrl+U 清空字段。F2 或 Ctrl+S 保存，Esc 取消。仅确实改过的表单取消时询问放弃，确认框 Esc 返回继续编辑，再按 Esc、y 可放弃；未修改则直接关闭表单。校验失败显示核心错误并保留内容。API Key 与 GUI 一样明文显示。动作成功即保存，无跨动作草稿；官方账号复制只创建未登录条目，不复制令牌。删除与历史修复均需在界面内按 y 明确确认。
+Codex 与 Claude 按 `n` 首先显示“官方账号 / 自定义 API”二选一控件，←→ / ↑↓ / Tab 或 1 / 2 选择，Enter 继续，Esc 取消；Antigravity 仅支持官方账号，按 `n` 直接进入名称表单。随后在详情区就地填写表单；官方账号只需名称，自定义 API 填写地址、Key 等字段。↑↓ / Tab 移动字段，直接输入，←→ 移动光标，Home/End 到首尾，Ctrl+U 清空字段。F2 或 Ctrl+S 保存，Esc 取消。仅确实改过的表单取消时询问放弃，确认框 Esc 返回继续编辑，再按 Esc、y 可放弃；未修改则直接关闭表单。校验失败显示核心错误并保留内容。API Key 与 GUI 一样明文显示。动作成功即保存，无跨动作草稿；官方账号复制只创建未登录条目，不复制令牌。删除与历史修复均需在界面内按 y 明确确认。
 
-左栏宽度允许时，名称后补充地址主机名，官方账号显示邮箱或“未登录”；空间不足就省略或截断次要信息，不折行。高亮未登录的 Codex 官方账号时，右栏和底栏明确提示 `l` 登录；Claude 官方账号提示在终端运行 `claude /login`（桌面版登录不共享给命令行），不显示 `l` 的登录入口。
+左栏宽度允许时，名称后补充地址主机名，官方账号显示邮箱或“未登录”；空间不足就省略或截断次要信息，不折行。高亮未登录的 Codex 官方账号时，右栏和底栏明确提示 `l` 登录；Claude 官方账号提示在终端运行 `claude /login`（桌面版登录不共享给命令行）；Antigravity 官方账号提示在桌面版或终端运行 `agy` 登录（桌面版与 `agy` CLI 共用凭据），不显示 `l` 的登录入口。
 
 新增 Codex 官方账号保存后直接询问是否立即登录。确认框显示换令牌使用的实际代理，以及空官方代理的地区限制提示；按 `p` 就地编辑官方代理，F2 保存并留在确认框，Enter 保存代理并继续登录，编辑时 Esc 放弃该次代理修改。确认框中 y / Enter 登录，n / Esc 稍后。取消登录不撤销已保存的账号或代理，稍后可高亮账号按 `l` 继续。Claude 官方账号保存后只提示由 Claude 客户端完成登录。
 
@@ -85,10 +86,11 @@ acs ls
 acs ls --agent claude
 ```
 
-配置 ID 是实际存储的 8 位随机十六进制字符串，在两个客户端、两种模式间全局唯一。`ls` 显示完整 ID，名称、地址与登录摘要只用于识别；后续命令接受 ID、唯一的 ID 前缀或名称，不必再写 `--kind`。名称可以重复，匹配多项时改用报错中列出的 ID。
+配置 ID 是实际存储的 8 位随机十六进制字符串，在全部三个客户端、各模式间全局唯一。`ls` 显示完整 ID，名称、地址与登录摘要只用于识别；后续命令接受 ID、唯一的 ID 前缀或名称，不必再写 `--kind`。名称可以重复，匹配多项时改用报错中列出的 ID。
 
 ```sh
 acs add codex official "example account"
+acs add antigravity official "example ag account"
 acs add codex custom "example API" --provider "example provider" --url https://api.example.com/v1 --key example-key --model example-model
 acs add claude custom "example Claude" --url https://claude.example.com --key example-claude-key --model example-claude-model
 acs add codex custom "example copy" --copy example-api
