@@ -270,12 +270,47 @@ mod platform {
 
 #[cfg(target_os = "linux")]
 mod platform {
-    use super::{KEYRING_SERVICE, KEYRING_USER};
+    use super::{CredentialBackend, FileCredentialBackend, KEYRING_SERVICE, KEYRING_USER};
     use anyhow::{bail, Context, Result};
     use std::{
         io::Write,
         process::{Command, Stdio},
     };
+
+    /// 无可用 Secret Service 时 agy 使用的文件回退存储（明文 JSON，权限 0600）。
+    fn token_file() -> Result<FileCredentialBackend> {
+        let home = dirs::home_dir().context("无法确定用户主目录")?;
+        Ok(FileCredentialBackend(
+            home.join(".gemini/antigravity-cli/antigravity-oauth-token"),
+        ))
+    }
+
+    fn keyring_usable() -> bool {
+        std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some()
+            && Command::new("secret-tool")
+                .arg("--version")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok()
+    }
+
+    /// 与 agy 一致：回退文件已存在或系统密钥环不可用时读写文件，否则使用 Secret Service。
+    pub(super) fn read() -> Result<Option<Vec<u8>>> {
+        let file = token_file()?;
+        if file.0.exists() || !keyring_usable() {
+            return file.read();
+        }
+        keyring_read()
+    }
+
+    pub(super) fn write(bytes: Option<&[u8]>) -> Result<()> {
+        let file = token_file()?;
+        if file.0.exists() || !keyring_usable() {
+            return file.write(bytes);
+        }
+        keyring_write(bytes)
+    }
 
     fn keyring_unavailable_error() -> anyhow::Error {
         anyhow::anyhow!(
@@ -283,10 +318,7 @@ mod platform {
         )
     }
 
-    pub(super) fn read() -> Result<Option<Vec<u8>>> {
-        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
-            return Ok(None);
-        }
+    fn keyring_read() -> Result<Option<Vec<u8>>> {
         let output = match Command::new("secret-tool")
             .args([
                 "lookup",
@@ -316,10 +348,7 @@ mod platform {
         Ok(Some(output.stdout))
     }
 
-    pub(super) fn write(bytes: Option<&[u8]>) -> Result<()> {
-        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
-            return Err(keyring_unavailable_error());
-        }
+    fn keyring_write(bytes: Option<&[u8]>) -> Result<()> {
         let Some(bytes) = bytes else {
             let status = Command::new("secret-tool")
                 .args([
