@@ -68,6 +68,9 @@ pub fn import(store: Store, file: &Path) -> Result<usize> {
             }
         }
     }
+    for p in &s.original.antigravity.official_accounts {
+        ids.insert(p.id.clone());
+    }
     let mut libraries = Libraries {
         codex: s.original.codex.library.clone(),
         claude: s.original.claude.library.clone(),

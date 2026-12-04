@@ -1,3 +1,4 @@
+use crate::antigravity::{CredentialBackend, FileCredentialBackend, SystemCredentialBackend};
 use anyhow::{bail, Context, Result};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -7,6 +8,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 /// 目标文件的读写视角。整份文件参与基线时用 `Whole`；`Field` 只把 JSON 对象的
@@ -16,6 +18,8 @@ use std::{
 pub enum Lens {
     Whole,
     Field(&'static str),
+    /// Antigravity 桌面版与 agy CLI 共用的系统凭据（隔离测试时走文件后端）。
+    AntigravityCredential,
 }
 pub struct Target {
     pub label: &'static str,
@@ -33,7 +37,8 @@ pub const CLAUDE_ACCOUNT: usize = 6;
 pub const DESKTOP_MODE: usize = 7;
 pub const DESKTOP_META: usize = 8;
 pub const DESKTOP_PROFILE: usize = 9;
-pub const TARGETS: usize = 10;
+pub const ANTIGRAVITY_CREDENTIAL: usize = 10;
+pub const TARGETS: usize = 11;
 
 /// acs 在 Claude 桌面版 `configLibrary` 里固定使用的条目 ID；桌面版只接受 UUID 形式。
 pub const DESKTOP_PROFILE_ID: &str = "00000000-0000-4000-8000-000000000ac5";
@@ -51,6 +56,8 @@ pub struct Roots {
     pub claude_json: PathBuf,
     /// Claude 桌面版第三方推理（3P）模式的数据目录，桌面版固定从这里读取 3P 配置。
     pub claude_desktop: PathBuf,
+    /// Antigravity 凭据隔离目录；生产默认走系统凭据存储，仅在设置 `ACS_ANTIGRAVITY_DIR` 或测试下使用此目录。
+    pub antigravity: PathBuf,
 }
 impl Roots {
     pub fn discover() -> Result<Self> {
@@ -96,6 +103,9 @@ impl Roots {
             claude_desktop: env("ACS_CLAUDE_DESKTOP_DIR")
                 .or_else(|| desktop.map(|p| p.join("Claude-3p")))
                 .context("无法确定 Claude 桌面版配置目录")?,
+            antigravity: env("ACS_ANTIGRAVITY_DIR")
+                .or_else(|| desktop.map(|p| p.join("Antigravity")))
+                .context("无法确定 Antigravity 配置目录")?,
         })
     }
     /// 测试与 GUI 自动化使用的隔离目录，禁止落到真实用户配置上。
@@ -106,19 +116,57 @@ impl Roots {
             claude: dir.join("claude"),
             claude_json: dir.join("claude.json"),
             claude_desktop: dir.join("claude-desktop"),
+            antigravity: dir.join("antigravity"),
         }
     }
 }
+type GuardFn = Arc<dyn Fn() -> Result<()> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct Store {
     pub roots: Roots,
+    antigravity_backend: Arc<dyn CredentialBackend>,
+    antigravity_guard: GuardFn,
 }
 impl Store {
+    /// 基于显式 `Roots` 构造隔离存储（测试与 `--root` 入口使用，不接触系统凭据管理器与真实进程）。
     pub fn new(roots: Roots) -> Self {
-        Self { roots }
+        let backend = Arc::new(FileCredentialBackend(
+            roots.antigravity.join("credential.json"),
+        ));
+        Self {
+            roots,
+            antigravity_backend: backend,
+            antigravity_guard: Arc::new(|| Ok(())),
+        }
     }
+    /// 发现本机配置目录。未设置 `ACS_ANTIGRAVITY_DIR` 时连接系统凭据存储并检查 Antigravity / agy 进程；
+    /// 设置了 `ACS_ANTIGRAVITY_DIR`（如 GUI 自动化）时使用该目录下的隔离文件并跳过真实进程检查。
     pub fn discover() -> Result<Self> {
-        Ok(Self::new(Roots::discover()?))
+        let isolated = std::env::var_os("ACS_ANTIGRAVITY_DIR").is_some();
+        let roots = Roots::discover()?;
+        if isolated {
+            return Ok(Self::new(roots));
+        }
+        Ok(Self {
+            roots,
+            antigravity_backend: Arc::new(SystemCredentialBackend),
+            antigravity_guard: Arc::new(crate::launch::check_antigravity_and_cli_not_running),
+        })
+    }
+    pub fn with_antigravity_backend(mut self, backend: Arc<dyn CredentialBackend>) -> Self {
+        self.antigravity_backend = backend;
+        self
+    }
+    pub fn with_antigravity_guard(
+        mut self,
+        guard: impl Fn() -> Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        self.antigravity_guard = Arc::new(guard);
+        self
+    }
+    pub fn check_antigravity_not_running(&self) -> Result<()> {
+        (self.antigravity_guard)()
     }
     pub fn targets(&self) -> Vec<Target> {
         let r = &self.roots;
@@ -177,10 +225,27 @@ impl Store {
                     .join(format!("{DESKTOP_PROFILE_ID}.json")),
                 lens: Lens::Whole,
             },
+            Target {
+                label: "Antigravity 登录凭据",
+                path: r.antigravity.join("credential.json"),
+                lens: Lens::AntigravityCredential,
+            },
         ]
     }
+    pub fn read_target(&self, target: &Target) -> Result<Option<Vec<u8>>> {
+        match target.lens {
+            Lens::AntigravityCredential => self.antigravity_backend.read(),
+            _ => read_target(target),
+        }
+    }
+    pub fn write_target(&self, target: &Target, bytes: Option<&[u8]>) -> Result<()> {
+        match target.lens {
+            Lens::AntigravityCredential => self.antigravity_backend.write(bytes),
+            _ => write_target(target, bytes),
+        }
+    }
     pub fn snapshot(&self) -> Result<Snapshot> {
-        self.targets().iter().map(read_target).collect()
+        self.targets().iter().map(|t| self.read_target(t)).collect()
     }
     pub fn lock(&self) -> Result<File> {
         let path = self.roots.acs.join("operation.lock");
@@ -210,7 +275,9 @@ impl Store {
         Ok(())
     }
     pub fn commit(&self, before: &Snapshot, after: &Snapshot) -> Result<()> {
-        self.commit_with(before, after, write_target)
+        self.commit_with(before, after, |target, bytes| {
+            self.write_target(target, bytes)
+        })
     }
     fn commit_with(
         &self,
@@ -227,7 +294,7 @@ impl Store {
                 if before[i] == after[i] {
                     continue;
                 }
-                if read_target(&targets[i])? != before[i] {
+                if self.read_target(&targets[i])? != before[i] {
                     bail!("{} 在保存期间发生变化", targets[i].label);
                 }
                 writer(&targets[i], after[i].as_deref())?;
@@ -239,10 +306,10 @@ impl Store {
             let mut failures = Vec::new();
             for i in written.into_iter().rev() {
                 let result = (|| -> Result<()> {
-                    if read_target(&targets[i])? != after[i] {
+                    if self.read_target(&targets[i])? != after[i] {
                         bail!("{} 再次变化，未覆盖外部修改", targets[i].label)
                     }
-                    write_target(&targets[i], before[i].as_deref())
+                    self.write_target(&targets[i], before[i].as_deref())
                 })();
                 if let Err(e) = result {
                     failures.push(e.to_string());
@@ -327,7 +394,7 @@ fn object(path: &Path) -> Result<Value> {
 }
 pub fn read_target(target: &Target) -> Result<Option<Vec<u8>>> {
     match target.lens {
-        Lens::Whole => read(&target.path),
+        Lens::Whole | Lens::AntigravityCredential => read(&target.path),
         Lens::Field(key) => Ok(object(&target.path)?
             .get(key)
             .filter(|v| !v.is_null())
@@ -337,7 +404,7 @@ pub fn read_target(target: &Target) -> Result<Option<Vec<u8>>> {
 }
 pub fn write_target(target: &Target, bytes: Option<&[u8]>) -> Result<()> {
     match target.lens {
-        Lens::Whole => write(&target.path, bytes),
+        Lens::Whole | Lens::AntigravityCredential => write(&target.path, bytes),
         Lens::Field(key) => {
             if bytes.is_none() && read(&target.path)?.is_none() {
                 return Ok(());
@@ -394,7 +461,9 @@ mod tests {
                 if existing {
                     for target in store.targets() {
                         let original = match target.lens {
-                            Lens::Whole => b"example original".to_vec(),
+                            Lens::Whole | Lens::AntigravityCredential => {
+                                b"example original".to_vec()
+                            }
                             Lens::Field(key) => {
                                 format!("{{\"keep\":1,\"{key}\":{{\"a\":\"original\"}}}}").into()
                             }
@@ -407,7 +476,9 @@ mod tests {
                     .targets()
                     .iter()
                     .map(|target| match target.lens {
-                        Lens::Whole => Some(b"example changed".to_vec()),
+                        Lens::Whole | Lens::AntigravityCredential => {
+                            Some(b"example changed".to_vec())
+                        }
                         Lens::Field(_) => Some(br#"{"a":"changed"}"#.to_vec()),
                     })
                     .collect::<Snapshot>();
@@ -418,7 +489,7 @@ mod tests {
                     if fail {
                         bail!("example disk failure");
                     }
-                    write_target(target, bytes)
+                    store.write_target(target, bytes)
                 });
                 assert!(result.is_err());
                 assert_eq!(store.snapshot().unwrap(), before);

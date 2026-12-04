@@ -1013,10 +1013,19 @@ fn window_geometry_persists_without_disturbing_the_saved_file_baseline() {
 #[test]
 fn antigravity_is_a_third_client_with_independent_proxy_and_launch_capabilities() {
     let (_dir, store) = fixture();
-    // 能力声明与 Agent 边界：Antigravity 仅具备代理与桌面启动，不进入环境 Agent 枚举。
+    // 能力声明与 Agent 边界：Antigravity 具备官方账号、代理与桌面启动，不具备自定义 API，不进入环境 Agent 枚举。
     let caps = Client::Antigravity.capabilities();
-    assert!(!caps.profiles && caps.proxy && !caps.cli_launch && caps.desktop_launch);
-    assert!(!caps.oauth_login && !caps.history_repair && !caps.download_links);
+    assert!(
+        caps.official_accounts
+            && !caps.custom_api
+            && caps.has_profiles()
+            && caps.proxy
+            && !caps.cli_launch
+            && caps.desktop_launch
+    );
+    assert!(
+        !caps.oauth_login && !caps.daemon_restart && !caps.history_repair && !caps.download_links
+    );
     assert_eq!(
         "antigravity".parse::<Client>().unwrap(),
         Client::Antigravity
@@ -1165,4 +1174,282 @@ fn antigravity_is_a_third_client_with_independent_proxy_and_launch_capabilities(
     assert!(session
         .launch_for(&view.revision, &view.draft, Client::Antigravity)
         .is_err());
+}
+
+fn sample_ag_cred(email: &str, access: &str) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "token": {
+            "access_token": access,
+            "token_type": "Bearer",
+            "refresh_token": "example-refresh-token",
+            "expiry": "2026-12-04T12:00:00Z",
+            "expires_in": 3599
+        },
+        "auth_method": "consumer",
+        "id_token_email": email,
+        "writer_id": "vnd_example"
+    }))
+    .unwrap()
+}
+
+#[test]
+fn antigravity_official_accounts_capture_switch_logout_delete_and_preserve_agents() {
+    let (_dir, store) = fixture();
+    let cred_path = store.roots.antigravity.join("credential.json");
+
+    // 兼容只有 proxy_url 的既有 profiles.json，且无账号时保存代理不触碰活动凭据。
+    fs::create_dir_all(&store.roots.acs).unwrap();
+    fs::create_dir_all(&store.roots.antigravity).unwrap();
+    let initial_cred = sample_ag_cred("existing@example.com", "example-existing-token");
+    fs::write(&cred_path, &initial_cred).unwrap();
+    fs::write(
+        store.roots.acs.join("profiles.json"),
+        r#"{"codex":{},"claude":{},"antigravity":{"proxy_url":"http://127.0.0.1:7890"}}"#,
+    )
+    .unwrap();
+
+    let mut session = Session::open(store.clone()).unwrap();
+    assert_eq!(
+        session.original.antigravity.proxy_url,
+        "http://127.0.0.1:7890"
+    );
+    assert!(session.original.antigravity.official_accounts.is_empty());
+    let mut draft = session.original.clone();
+    draft.set_client_proxy(Client::Antigravity, "http://127.0.0.1:7891".into());
+    let view = session
+        .save_client(&session.view().revision, &draft, Client::Antigravity)
+        .unwrap();
+    assert_eq!(fs::read(&cred_path).unwrap(), initial_cred);
+
+    // 拒绝给 Antigravity 添加自定义 API。
+    let mut bad_add = view.draft.clone();
+    assert!(bad_add
+        .add_profile(Client::Antigravity, Mode::Custom, "example custom", None)
+        .is_err());
+
+    // 新增账号 A 并保存：清空当前活动凭据以待登录，且不改动 Codex/Claude 文件。
+    let mut d = view.draft.clone();
+    let id_a = d
+        .add_profile(Client::Antigravity, Mode::Official, "工作账号", None)
+        .unwrap();
+    let _view = session
+        .save_client(&view.revision, &d, Client::Antigravity)
+        .unwrap();
+    assert!(!cred_path.exists());
+    assert!(!store.roots.codex.join("config.toml").exists());
+    assert!(!store.roots.claude.join("settings.json").exists());
+
+    // 模拟在 Antigravity 桌面版或 agy CLI 登录账号 A；重新打开 acs 自动归属到账号 A。
+    let cred_a = sample_ag_cred("Work@Example.com", "example-token-work");
+    fs::write(&cred_path, &cred_a).unwrap();
+    let mut session = Session::open(store.clone()).unwrap();
+    assert_eq!(session.original.antigravity.selected_official, id_a);
+    let p_a = session.original.antigravity.selected().unwrap();
+    assert_eq!(p_a.email.as_deref(), Some("Work@Example.com"));
+    assert_eq!(p_a.account_id.as_deref(), Some("work@example.com"));
+    assert!(p_a.official_auth.is_some());
+    // 刚捕获的账号 A 可直接通过启动校验。
+    session
+        .launch_for(
+            &session.view().revision,
+            &session.original,
+            Client::Antigravity,
+        )
+        .unwrap();
+
+    // 新增账号 B 并保存：账号 A 的凭据快照自动保留在 profiles.json，活动凭据被清空供登录 B。
+    let mut d = session.original.clone();
+    let id_b = d
+        .add_profile(Client::Antigravity, Mode::Official, "个人账号", None)
+        .unwrap();
+    let view = session
+        .save_client(&session.view().revision, &d, Client::Antigravity)
+        .unwrap();
+    assert!(!cred_path.exists());
+    assert_eq!(view.draft.antigravity.selected_official, id_b);
+    assert!(view.draft.antigravity.official_accounts[0]
+        .official_auth
+        .is_some());
+
+    // 模拟登录账号 B。
+    let cred_b = sample_ag_cred("personal@example.com", "example-token-personal");
+    fs::write(&cred_path, &cred_b).unwrap();
+    let mut session = Session::open(store.clone()).unwrap();
+    assert_eq!(session.original.antigravity.selected_official, id_b);
+    assert_eq!(
+        session
+            .original
+            .antigravity
+            .selected()
+            .unwrap()
+            .email
+            .as_deref(),
+        Some("personal@example.com")
+    );
+
+    // 切回账号 A 并保存：活动凭据恢复为 A，账号 B 快照保留。
+    let mut d = session.original.clone();
+    d.antigravity.select(id_a.clone());
+    let view = session
+        .save_client(&session.view().revision, &d, Client::Antigravity)
+        .unwrap();
+    assert_eq!(fs::read(&cred_path).unwrap(), cred_a);
+    assert_eq!(view.draft.antigravity.selected_official, id_a);
+    assert!(view.draft.antigravity.official_accounts[1]
+        .official_auth
+        .is_some());
+
+    // 模拟用户在客户端退出登录（删除凭据）：重新打开后清空账号 A 的快照，下次保存不会恢复旧令牌。
+    fs::remove_file(&cred_path).unwrap();
+    let mut session = Session::open(store.clone()).unwrap();
+    assert!(session
+        .original
+        .antigravity
+        .selected()
+        .unwrap()
+        .official_auth
+        .is_none());
+    let view = session
+        .save_client(
+            &session.view().revision,
+            &session.original.clone(),
+            Client::Antigravity,
+        )
+        .unwrap();
+    assert!(!cred_path.exists());
+
+    // 重命名与删除账号 B。
+    let mut d = view.draft.clone();
+    d.rename_profile(Client::Antigravity, Mode::Official, &id_b, "备用账号")
+        .unwrap();
+    assert_eq!(
+        d.antigravity.official_accounts[1].name.as_deref(),
+        Some("备用账号")
+    );
+    d.delete_profile(Client::Antigravity, Mode::Official, &id_b)
+        .unwrap();
+    let view = session
+        .save_client(&view.revision, &d, Client::Antigravity)
+        .unwrap();
+    assert_eq!(view.draft.antigravity.official_accounts.len(), 1);
+    assert_eq!(view.draft.antigravity.selected_official, id_a);
+}
+
+#[test]
+fn antigravity_guard_external_change_rollback_and_global_id_uniqueness() {
+    use acs_core::antigravity::CredentialBackend;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    };
+
+    struct MockBackend {
+        data: Mutex<Option<Vec<u8>>>,
+        fail_write: AtomicBool,
+    }
+    impl CredentialBackend for MockBackend {
+        fn read(&self) -> anyhow::Result<Option<Vec<u8>>> {
+            Ok(self.data.lock().unwrap().clone())
+        }
+        fn write(&self, bytes: Option<&[u8]>) -> anyhow::Result<()> {
+            if self.fail_write.load(Ordering::SeqCst) {
+                anyhow::bail!("example keyring write error");
+            }
+            *self.data.lock().unwrap() = bytes.map(|b| b.to_vec());
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let backend = Arc::new(MockBackend {
+        data: Mutex::new(Some(sample_ag_cred("one@example.com", "example-secret-1"))),
+        fail_write: AtomicBool::new(false),
+    });
+    let running = Arc::new(AtomicBool::new(false));
+    let running_flag = running.clone();
+    let store = Store::new(Roots::under(dir.path()))
+        .with_antigravity_backend(backend.clone())
+        .with_antigravity_guard(move || {
+            if running_flag.load(Ordering::SeqCst) {
+                anyhow::bail!("检测到 Antigravity.exe 正在运行，已阻止修改凭据");
+            }
+            Ok(())
+        });
+
+    // 准备两个已登录账号。
+    let mut session = Session::open(store.clone()).unwrap();
+    let mut d = session.original.clone();
+    let id1 = d
+        .add_profile(Client::Antigravity, Mode::Official, "账号一", None)
+        .unwrap();
+    d.antigravity.official_accounts[0].email = Some("one@example.com".into());
+    d.antigravity.official_accounts[0].account_id = Some("one@example.com".into());
+    d.antigravity.official_accounts[0].official_auth =
+        Some(String::from_utf8(sample_ag_cred("one@example.com", "example-secret-1")).unwrap());
+    let id2 = d
+        .add_profile(Client::Antigravity, Mode::Official, "账号二", None)
+        .unwrap();
+    d.antigravity.official_accounts[1].email = Some("two@example.com".into());
+    d.antigravity.official_accounts[1].account_id = Some("two@example.com".into());
+    d.antigravity.official_accounts[1].official_auth =
+        Some(String::from_utf8(sample_ag_cred("two@example.com", "example-secret-2")).unwrap());
+    d.antigravity.select(id1.clone());
+    let view = session
+        .save_client(&session.view().revision, &d, Client::Antigravity)
+        .unwrap();
+
+    // 仅修改代理不改动凭据时，即使进程在运行也允许保存代理。
+    running.store(true, Ordering::SeqCst);
+    let mut proxy_only = view.draft.clone();
+    proxy_only.set_client_proxy(Client::Antigravity, "http://127.0.0.1:7890".into());
+    let view = session
+        .save_client(&view.revision, &proxy_only, Client::Antigravity)
+        .unwrap();
+
+    // 切换账号需要修改凭据：进程运行中（或检测失败 fail-closed）必须阻止保存，原凭据与库不变。
+    let before_snap = store.snapshot().unwrap();
+    let mut switch = view.draft.clone();
+    switch.antigravity.select(id2.clone());
+    let err = session
+        .save_client(&view.revision, &switch, Client::Antigravity)
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("正在运行"), "{err:#}");
+    assert_eq!(store.snapshot().unwrap(), before_snap);
+
+    // 退出后凭据写入失败：阻止保存且 profiles.json 未被改写。
+    running.store(false, Ordering::SeqCst);
+    backend.fail_write.store(true, Ordering::SeqCst);
+    let err = session
+        .save_client(&view.revision, &switch, Client::Antigravity)
+        .err()
+        .unwrap();
+    assert!(
+        err.to_string().contains("example keyring write error"),
+        "{err:#}"
+    );
+    assert!(!err.to_string().contains("example-secret-2"), "{err:#}");
+    assert_eq!(store.snapshot().unwrap(), before_snap);
+    backend.fail_write.store(false, Ordering::SeqCst);
+
+    // 外部修改凭据：阻止保存与启动。
+    *backend.data.lock().unwrap() = Some(sample_ag_cred("one@example.com", "example-external"));
+    assert!(session
+        .save_client(&view.revision, &switch, Client::Antigravity)
+        .is_err());
+    assert!(session
+        .launch_for(&view.revision, &view.draft, Client::Antigravity)
+        .is_err());
+
+    // 全局 ID 唯一性：Codex 与 Antigravity 之间也不允许重复 ID。
+    let mut session = Session::open(store.clone()).unwrap();
+    let mut dup = session.original.clone();
+    dup.codex.library.official_accounts.push(acs_core::Profile {
+        id: id1.clone(),
+        name: Some("重复 ID".into()),
+        ..Default::default()
+    });
+    dup.codex.library.selected_official = id1;
+    let err = session.save(&session.view().revision, &dup).err().unwrap();
+    assert!(err.to_string().contains("重复"), "{err:#}");
 }

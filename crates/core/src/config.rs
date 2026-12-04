@@ -1,5 +1,5 @@
 use crate::{
-    claude, codex,
+    antigravity, claude, codex,
     storage::{revision, Roots, Snapshot, Store, LIBRARY},
 };
 use anyhow::{bail, Context, Result};
@@ -41,8 +41,10 @@ impl std::str::FromStr for Agent {
 /// 各客户端声明的能力边界；UI、CLI 与核心按能力决定行为，不靠散落特判。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
-    /// 支持官方账号与自定义 API 配置管理（及导入导出）
-    pub profiles: bool,
+    /// 支持官方账号管理与切换
+    pub official_accounts: bool,
+    /// 支持自定义 API 配置管理（及导入导出）
+    pub custom_api: bool,
     /// 支持独立 HTTP 代理管理
     pub proxy: bool,
     /// 支持 CLI 启动
@@ -57,6 +59,12 @@ pub struct Capabilities {
     pub history_repair: bool,
     /// 提供安装 / 更新下载入口
     pub download_links: bool,
+}
+impl Capabilities {
+    /// 是否具备任一账号或配置库管理能力。
+    pub const fn has_profiles(self) -> bool {
+        self.official_accounts || self.custom_api
+    }
 }
 
 /// acs 管理的顶层客户端。三个客户端处于同一层级，各自独立生效，通过能力声明表达差异。
@@ -89,7 +97,8 @@ impl Client {
     pub const fn capabilities(self) -> Capabilities {
         match self {
             Client::Codex => Capabilities {
-                profiles: true,
+                official_accounts: true,
+                custom_api: true,
                 proxy: true,
                 cli_launch: true,
                 desktop_launch: true,
@@ -99,7 +108,8 @@ impl Client {
                 download_links: true,
             },
             Client::Claude => Capabilities {
-                profiles: true,
+                official_accounts: true,
+                custom_api: true,
                 proxy: true,
                 cli_launch: true,
                 desktop_launch: true,
@@ -109,7 +119,8 @@ impl Client {
                 download_links: true,
             },
             Client::Antigravity => Capabilities {
-                profiles: false,
+                official_accounts: true,
+                custom_api: false,
                 proxy: true,
                 cli_launch: false,
                 desktop_launch: true,
@@ -201,11 +212,16 @@ pub struct Library {
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
-/// Antigravity 桌面版独立启动配置。仅用于带代理启动，不参与账号、自定义 API 或环境管理。
-#[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Antigravity 官方账号库与桌面版独立代理配置。
+/// 不含自定义 API，不参与 Agent 环境管理；官方账号凭据由桌面版与 agy CLI 共用。
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Antigravity {
+    pub official_accounts: Vec<Profile>,
+    pub selected_official: String,
     pub proxy_url: String,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
 }
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -277,35 +293,126 @@ pub(crate) fn json(bytes: &Option<Vec<u8>>, label: &str) -> Result<Value> {
 pub(crate) fn nonempty(v: &Value) -> bool {
     v.as_str().is_some_and(|s| !s.trim().is_empty())
 }
+fn validate_profile_list<'a>(
+    profiles: &'a [Profile],
+    selected: &str,
+    ids: &mut HashSet<&'a str>,
+) -> Result<()> {
+    for profile in profiles {
+        if profile.id.len() != 8
+            || !profile
+                .id
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        {
+            bail!("配置 ID 必须是 8 位小写十六进制字符")
+        }
+        if !ids.insert(profile.id.as_str()) {
+            bail!(
+                "配置 ID {} 重复；所有客户端和模式的 ID 必须全局唯一",
+                profile.id
+            )
+        }
+    }
+    if (profiles.is_empty() && !selected.is_empty())
+        || (!profiles.is_empty() && !profiles.iter().any(|p| p.id == selected))
+    {
+        bail!("选中的配置不存在")
+    }
+    Ok(())
+}
+
+fn validate_all_libraries(
+    codex: &Library,
+    claude: &Library,
+    antigravity: &Antigravity,
+) -> Result<()> {
+    let mut ids = HashSet::new();
+    for library in [codex, claude] {
+        for mode in [Mode::Official, Mode::Custom] {
+            validate_profile_list(library.profiles(mode), library.selection(mode), &mut ids)?;
+        }
+    }
+    validate_profile_list(
+        &antigravity.official_accounts,
+        &antigravity.selected_official,
+        &mut ids,
+    )?;
+    Ok(())
+}
+
 fn validate_libraries<'a>(libraries: impl IntoIterator<Item = &'a Library>) -> Result<()> {
     let mut ids = HashSet::new();
     for library in libraries {
         for mode in [Mode::Official, Mode::Custom] {
-            let profiles = library.profiles(mode);
-            for profile in profiles {
-                if profile.id.len() != 8
-                    || !profile
-                        .id
-                        .bytes()
-                        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-                {
-                    bail!("配置 ID 必须是 8 位小写十六进制字符")
-                }
-                if !ids.insert(&profile.id) {
-                    bail!(
-                        "配置 ID {} 重复；所有客户端和模式的 ID 必须全局唯一",
-                        profile.id
-                    )
-                }
-            }
-            if (profiles.is_empty() && !library.selection(mode).is_empty())
-                || (!profiles.is_empty() && library.selected(mode).is_none())
-            {
-                bail!("选中的配置不存在")
-            }
+            validate_profile_list(library.profiles(mode), library.selection(mode), &mut ids)?;
         }
     }
     Ok(())
+}
+
+impl Antigravity {
+    pub fn selected(&self) -> Option<&Profile> {
+        self.official_accounts
+            .iter()
+            .find(|p| p.id == self.selected_official)
+    }
+    pub fn select(&mut self, id: String) {
+        self.selected_official = id;
+    }
+    pub fn validate(&self) -> Result<()> {
+        let mut ids = HashSet::new();
+        validate_profile_list(&self.official_accounts, &self.selected_official, &mut ids)
+    }
+    pub fn add(&mut self, name: &str) -> Result<String> {
+        self.add_avoiding(name, &HashSet::new())
+    }
+    pub(crate) fn add_avoiding(&mut self, name: &str, taken: &HashSet<String>) -> Result<String> {
+        if name.trim().is_empty() {
+            bail!("请输入配置名称")
+        }
+        let id = loop {
+            let id = uuid::Uuid::new_v4().simple().to_string()[..8].to_owned();
+            if !taken.contains(&id) && !self.official_accounts.iter().any(|p| p.id == id) {
+                break id;
+            }
+        };
+        let p = Profile {
+            id: id.clone(),
+            name: Some(name.trim().into()),
+            ..Default::default()
+        };
+        self.official_accounts.push(p);
+        self.selected_official = id.clone();
+        Ok(id)
+    }
+    pub fn delete(&mut self, id: &str) -> Result<()> {
+        let index = self
+            .official_accounts
+            .iter()
+            .position(|p| p.id == id)
+            .context("待删除配置不存在")?;
+        self.official_accounts.remove(index);
+        if self.selected_official == id {
+            self.selected_official = self
+                .official_accounts
+                .first()
+                .map(|p| p.id.clone())
+                .unwrap_or_default();
+        }
+        Ok(())
+    }
+    pub fn rename(&mut self, id: &str, name: &str) -> Result<()> {
+        if name.trim().is_empty() {
+            bail!("请输入名称")
+        }
+        self.official_accounts
+            .iter_mut()
+            .find(|p| p.id == id)
+            .context("配置不存在")?
+            .name = Some(name.trim().into());
+        Ok(())
+    }
 }
 
 impl Library {
@@ -501,6 +608,102 @@ impl Draft {
             Client::Antigravity => self.antigravity.proxy_url = url,
         }
     }
+    pub fn all_profile_ids(&self) -> HashSet<String> {
+        let mut ids = HashSet::new();
+        for agent in Agent::ALL {
+            for mode in [Mode::Official, Mode::Custom] {
+                for p in self.agent(agent).library.profiles(mode) {
+                    ids.insert(p.id.clone());
+                }
+            }
+        }
+        for p in &self.antigravity.official_accounts {
+            ids.insert(p.id.clone());
+        }
+        ids
+    }
+    pub fn add_profile(
+        &mut self,
+        client: Client,
+        mode: Mode,
+        name: &str,
+        copy: Option<&str>,
+    ) -> Result<String> {
+        let caps = client.capabilities();
+        match mode {
+            Mode::Official if !caps.official_accounts => {
+                bail!("{} 不支持官方账号管理", client.label())
+            }
+            Mode::Custom if !caps.custom_api => {
+                bail!("{} 不支持自定义 API 配置", client.label())
+            }
+            _ => {}
+        }
+        let taken = self.all_profile_ids();
+        match client.as_agent() {
+            Some(agent) => {
+                let id = self.agent_mut(agent).add(mode, name, copy)?;
+                // 避免与其它客户端的已有 ID 冲突（极低概率）。
+                if taken.contains(&id) {
+                    let fresh = loop {
+                        let candidate = uuid::Uuid::new_v4().simple().to_string()[..8].to_owned();
+                        if !taken.contains(&candidate) {
+                            break candidate;
+                        }
+                    };
+                    let target = self.agent_mut(agent);
+                    if let Some(p) = target
+                        .library
+                        .profiles_mut(mode)
+                        .iter_mut()
+                        .find(|p| p.id == id)
+                    {
+                        p.id = fresh.clone();
+                    }
+                    target.library.select(mode, fresh.clone());
+                    if let Some(fields) = target.custom_fields.remove(&id) {
+                        target.custom_fields.insert(fresh.clone(), fields);
+                    }
+                    return Ok(fresh);
+                }
+                Ok(id)
+            }
+            None => {
+                if copy.is_some() {
+                    bail!("官方账号请通过登录添加")
+                }
+                self.antigravity.add_avoiding(name, &taken)
+            }
+        }
+    }
+    pub fn delete_profile(&mut self, client: Client, mode: Mode, id: &str) -> Result<()> {
+        match client.as_agent() {
+            Some(agent) => self.agent_mut(agent).delete(mode, id),
+            None => {
+                if mode != Mode::Official {
+                    bail!("{} 不支持自定义 API 配置", client.label())
+                }
+                self.antigravity.delete(id)
+            }
+        }
+    }
+    pub fn rename_profile(
+        &mut self,
+        client: Client,
+        mode: Mode,
+        id: &str,
+        name: &str,
+    ) -> Result<()> {
+        match client.as_agent() {
+            Some(agent) => self.agent_mut(agent).rename(mode, id, name),
+            None => {
+                if mode != Mode::Official {
+                    bail!("{} 不支持自定义 API 配置", client.label())
+                }
+                self.antigravity.rename(id, name)
+            }
+        }
+    }
 }
 impl CustomFields {
     pub fn blank(agent: Agent) -> Self {
@@ -539,6 +742,19 @@ impl CustomFields {
 impl Session {
     /// Preview selected-profile validation without writing or changing the active selection.
     pub fn profile_hints(&self, agent: Agent, mode: Mode, id: &str) -> Vec<String> {
+        self.profile_hints_for(agent.into(), mode, id)
+    }
+    pub fn profile_hints_for(&self, client: Client, mode: Mode, id: &str) -> Vec<String> {
+        let Some(agent) = client.as_agent() else {
+            let mut draft = self.original.antigravity.clone();
+            draft.select(id.into());
+            let mut after = self.baseline.clone();
+            let mut hints = Vec::new();
+            if let Err(e) = antigravity::apply(&mut after, &self.baseline, &mut draft, &|| Ok(())) {
+                hints.push(format!("{e:#}"));
+            }
+            return hints;
+        };
         let mut draft = self.original.agent(agent).clone();
         draft.mode = mode;
         draft.library.select(mode, id.into());
@@ -570,13 +786,14 @@ impl Session {
     pub fn open(store: Store) -> Result<Self> {
         let baseline = store.snapshot()?;
         let libraries = libraries(&baseline)?;
-        validate_libraries([&libraries.codex, &libraries.claude])?;
+        validate_all_libraries(&libraries.codex, &libraries.claude, &libraries.antigravity)?;
         let codex = codex::capture(libraries.codex, &baseline)?;
         let claude = claude::capture(libraries.claude, &baseline)?;
+        let antigravity = antigravity::capture(libraries.antigravity, &baseline)?;
         let original = Draft {
             codex,
             claude,
-            antigravity: libraries.antigravity,
+            antigravity,
         };
         Ok(Self {
             store,
@@ -610,7 +827,11 @@ impl Session {
     fn save_scope(&mut self, rev: &str, draft: &Draft, client: Option<Client>) -> Result<View> {
         let _lock = self.store.lock()?;
         self.check(rev)?;
-        validate_libraries([&draft.codex.library, &draft.claude.library])?;
+        validate_all_libraries(
+            &draft.codex.library,
+            &draft.claude.library,
+            &draft.antigravity,
+        )?;
         let mut draft = draft.clone();
         let mut after = self.baseline.clone();
         let codex_changed = draft.codex != self.original.codex;
@@ -624,7 +845,8 @@ impl Session {
             claude::apply(&mut after, &self.baseline, &mut draft.claude)?;
         }
         if antigravity_changed || client.is_none_or(|c| c == Client::Antigravity) {
-            draft.antigravity.proxy_url = normalize_proxy(&draft.antigravity.proxy_url)?;
+            let guard = || self.store.check_antigravity_not_running();
+            antigravity::apply(&mut after, &self.baseline, &mut draft.antigravity, &guard)?;
         }
         after[LIBRARY] = Some(serde_json::to_vec_pretty(&Libraries {
             codex: draft.codex.library.clone(),
@@ -650,7 +872,7 @@ impl Session {
         agent: Agent,
     ) -> Result<crate::launch::Settings> {
         match self.launch_for(rev, draft, agent.into())? {
-            crate::launch::Launch::Agent(settings) => Ok(settings),
+            crate::launch::Launch::Agent(settings) => Ok(*settings),
             crate::launch::Launch::Antigravity(_) => unreachable!("Agent 客户端必返回 Agent 设置"),
         }
     }
@@ -671,23 +893,30 @@ impl Session {
                     Agent::Claude => claude::launch_check(&self.baseline)?,
                 };
                 let library = &self.original.agent(agent).library;
-                Ok(crate::launch::Launch::Agent(crate::launch::Settings {
-                    agent,
-                    mode,
-                    proxy: normalize_proxy(library.proxy(mode))?,
-                    roots: self.store.roots.clone(),
-                    model: match mode {
-                        Mode::Official => library.official_model.clone(),
-                        Mode::Custom => library.selected(mode).and_then(|p| p.custom_model.clone()),
-                    }
-                    .unwrap_or_default(),
-                }))
+                Ok(crate::launch::Launch::Agent(Box::new(
+                    crate::launch::Settings {
+                        agent,
+                        mode,
+                        proxy: normalize_proxy(library.proxy(mode))?,
+                        roots: self.store.roots.clone(),
+                        model: match mode {
+                            Mode::Official => library.official_model.clone(),
+                            Mode::Custom => {
+                                library.selected(mode).and_then(|p| p.custom_model.clone())
+                            }
+                        }
+                        .unwrap_or_default(),
+                    },
+                )))
             }
-            None => Ok(crate::launch::Launch::Antigravity(
-                crate::launch::AntigravitySettings {
-                    proxy: normalize_proxy(&self.original.antigravity.proxy_url)?,
-                },
-            )),
+            None => {
+                antigravity::launch_check(&self.baseline, &self.original.antigravity)?;
+                Ok(crate::launch::Launch::Antigravity(
+                    crate::launch::AntigravitySettings {
+                        proxy: normalize_proxy(&self.original.antigravity.proxy_url)?,
+                    },
+                ))
+            }
         }
     }
 }

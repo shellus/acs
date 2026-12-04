@@ -35,7 +35,7 @@ pub struct AntigravitySettings {
 }
 /// 统一的客户端启动设置；按客户端能力生成启动计划并执行启动。
 pub enum Launch {
-    Agent(Settings),
+    Agent(Box<Settings>),
     Antigravity(AntigravitySettings),
 }
 impl Launch {
@@ -237,7 +237,7 @@ pub fn desktop_executable_for(client: Client) -> Result<PathBuf> {
     }
 }
 pub fn launch_desktop(settings: Settings) -> Result<()> {
-    Launch::Agent(settings).launch_desktop()
+    Launch::Agent(Box::new(settings)).launch_desktop()
 }
 
 #[cfg(any(windows, target_os = "macos", test))]
@@ -368,6 +368,46 @@ fn matches_running_process(processes: &[(u32, String)], self_pid: u32, target_na
             name == target_name
         }
     })
+}
+
+fn antigravity_process_names() -> &'static [&'static str] {
+    #[cfg(windows)]
+    {
+        &["Antigravity.exe", "language_server.exe", "agy.exe"]
+    }
+    #[cfg(not(windows))]
+    {
+        &["Antigravity", "language_server", "agy"]
+    }
+}
+
+fn check_processes_not_running_with(
+    list_processes: impl FnOnce() -> Result<Vec<(u32, String)>>,
+    self_pid: u32,
+    targets: &[&str],
+) -> Result<()> {
+    let processes = list_processes().map_err(|error| {
+        anyhow::anyhow!(
+            "无法检查 Antigravity / agy CLI 运行状态（{error:#}）；为避免运行中的进程与凭据切换冲突，已阻止修改凭据，请确认完全退出后重试"
+        )
+    })?;
+    for target in targets {
+        if matches_running_process(&processes, self_pid, target) {
+            bail!(
+                "检测到 {target} 正在运行；切换或修改 Antigravity 登录凭据前请先完全退出 Antigravity 桌面版（含托盘或后台进程）与 agy CLI"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// 切换或修改 Antigravity 凭据前校验桌面版与 agy CLI 均未运行；检测失败采用 fail-closed 策略。
+pub fn check_antigravity_and_cli_not_running() -> Result<()> {
+    check_processes_not_running_with(
+        running_processes,
+        std::process::id(),
+        antigravity_process_names(),
+    )
 }
 
 pub fn is_antigravity_running(executable: &Path) -> Result<bool> {
@@ -612,6 +652,38 @@ mod tests {
             self_pid,
             "acs-antigravity"
         ));
+    }
+
+    #[test]
+    fn antigravity_credential_guard_blocks_desktop_language_server_agy_and_probe_errors() {
+        let self_pid = std::process::id();
+        let targets = antigravity_process_names();
+        // 仅自身或无关进程运行时放行。
+        assert!(check_processes_not_running_with(
+            || Ok(vec![
+                (self_pid, targets[0].to_owned()),
+                (self_pid + 1, "unrelated".to_owned()),
+            ]),
+            self_pid,
+            targets,
+        )
+        .is_ok());
+        // 任一受管进程（桌面版、language_server、agy）运行中均阻止。
+        for name in targets {
+            let err = check_processes_not_running_with(
+                || Ok(vec![(self_pid + 10, (*name).to_owned())]),
+                self_pid,
+                targets,
+            )
+            .unwrap_err();
+            assert!(err.to_string().contains(name), "{err:#}");
+            assert!(err.to_string().contains("完全退出"), "{err:#}");
+        }
+        // 枚举失败时 fail-closed 阻止修改凭据。
+        let err =
+            check_processes_not_running_with(|| bail!("example enum failure"), self_pid, targets)
+                .unwrap_err();
+        assert!(err.to_string().contains("已阻止修改凭据"), "{err:#}");
     }
 
     #[test]

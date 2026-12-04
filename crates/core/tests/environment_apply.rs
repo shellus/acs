@@ -535,9 +535,11 @@ fn roots_and_environment_share_exact_override_semantics() {
     let home = d.path();
     for value in ["", "~", "~/.example", "example-relative"] {
         let env = |k: &str| match k {
-            "ACS_HOME" | "CODEX_HOME" | "CLAUDE_CONFIG_DIR" | "ACS_CLAUDE_DESKTOP_DIR" => {
-                Some(PathBuf::from(value))
-            }
+            "ACS_HOME"
+            | "CODEX_HOME"
+            | "CLAUDE_CONFIG_DIR"
+            | "ACS_CLAUDE_DESKTOP_DIR"
+            | "ACS_ANTIGRAVITY_DIR" => Some(PathBuf::from(value)),
             _ => None,
         };
         let env_paths = Paths::resolve(home, env).unwrap();
