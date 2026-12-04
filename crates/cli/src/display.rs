@@ -21,22 +21,51 @@ pub fn rows(draft: &Draft, only: Option<Client>) -> Vec<Row> {
         let Some(agent) = client.as_agent() else {
             let proxy = draft.client_proxy(client);
             let proxy = if proxy.is_empty() { "直连" } else { proxy };
-            rows.push(Row {
-                current: true,
-                cells: [
-                    client.label(),
-                    "*",
-                    "-",
-                    "桌面启动",
-                    "仅代理",
-                    "代理与桌面启动",
-                    "-",
-                    proxy,
-                ]
-                .into_iter()
-                .map(cell)
-                .collect(),
-            });
+            if draft.antigravity.official_accounts.is_empty() {
+                rows.push(Row {
+                    current: true,
+                    cells: [
+                        client.label(),
+                        "*",
+                        "-",
+                        "桌面启动",
+                        "官方账号",
+                        "尚无已保存账号",
+                        "-",
+                        proxy,
+                    ]
+                    .into_iter()
+                    .map(cell)
+                    .collect(),
+                });
+            } else {
+                for p in &draft.antigravity.official_accounts {
+                    let current = draft.antigravity.selected_official == p.id;
+                    let detail = p.email.as_deref().or(p.account_name.as_deref()).unwrap_or(
+                        if p.official_auth.is_some() {
+                            "已保存本地凭据"
+                        } else {
+                            "尚未登录"
+                        },
+                    );
+                    rows.push(Row {
+                        current,
+                        cells: vec![
+                            client.label().into(),
+                            if current { "*".into() } else { "".into() },
+                            p.id.clone(),
+                            p.name.as_deref().unwrap_or("未命名配置").into(),
+                            Mode::Official.label().into(),
+                            detail.into(),
+                            "-".into(),
+                            proxy.into(),
+                        ]
+                        .into_iter()
+                        .map(|s| cell(&s))
+                        .collect(),
+                    });
+                }
+            }
             continue;
         };
         let d = draft.agent(agent);

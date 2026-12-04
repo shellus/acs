@@ -225,15 +225,23 @@ fn confirm(yes: bool, message: &str) -> Result<()> {
 }
 /// 配置 ID 全局唯一，因此 ID、ID 前缀和名称足以定位客户端与模式，不必再写 kind。
 /// 按精确 ID、ID 前缀、精确名称、名称前缀逐级匹配；某一级命中多项时要求说得更具体。
-fn locate(draft: &Draft, query: &str) -> Result<(Agent, Mode, String)> {
+fn locate(draft: &Draft, query: &str) -> Result<(Client, Mode, String)> {
     let mut all = Vec::new();
     for agent in Agent::ALL {
         let d = draft.agent(agent);
         for mode in [Mode::Official, Mode::Custom] {
             for p in d.library.profiles(mode) {
-                all.push((agent, mode, p.id.clone(), p.name.clone()));
+                all.push((Client::from(agent), mode, p.id.clone(), p.name.clone()));
             }
         }
+    }
+    for p in &draft.antigravity.official_accounts {
+        all.push((
+            Client::Antigravity,
+            Mode::Official,
+            p.id.clone(),
+            p.name.clone(),
+        ));
     }
     let matched = |rank: usize| -> Vec<_> {
         all.iter()
@@ -252,7 +260,7 @@ fn locate(draft: &Draft, query: &str) -> Result<(Agent, Mode, String)> {
             many => bail!(
                 "{query} 匹配到多项配置，请使用以下 ID 之一：{}",
                 many.iter()
-                    .map(|(a, m, id, _)| format!("{id}（{} {}）", a.label(), m.label()))
+                    .map(|(c, m, id, _)| format!("{id}（{} {}）", c.label(), m.label()))
                     .collect::<Vec<_>>()
                     .join("、")
             ),
@@ -261,25 +269,55 @@ fn locate(draft: &Draft, query: &str) -> Result<(Agent, Mode, String)> {
     bail!("找不到配置 {query}")
 }
 
+fn ensure_client_matches(selected: Option<ClientArg>, actual: Client, id: &str) -> Result<()> {
+    if let Some(expected) = selected.map(Client::from) {
+        if expected != actual {
+            bail!(
+                "配置 {id} 属于 {}，与 --agent {} 不一致",
+                actual.label(),
+                expected.label()
+            );
+        }
+    }
+    Ok(())
+}
+
 fn check_client_capability(action: &Action, selected: Option<ClientArg>) -> Result<()> {
     let client = selected.map(Client::from);
     match action {
-        Action::Add { agent, .. } => {
+        Action::Add { agent, kind, .. } => {
             if let Some(c) = agent.or(selected).map(Client::from) {
-                if !c.capabilities().profiles {
+                let caps = c.capabilities();
+                if !caps.has_profiles() {
                     bail!(
-                        "{} 当前仅支持代理配置与桌面启动，不支持添加账号或 API 配置；请使用 acs --agent {} proxy 设置代理",
+                        "{} 当前不支持添加配置；请使用 acs --agent {} proxy 设置代理",
                         c.label(),
                         c.label().to_ascii_lowercase()
                     );
                 }
+                if matches!(kind, Some(Kind::Custom)) && !caps.custom_api {
+                    bail!(
+                        "{} 不支持自定义 API 配置；仅支持官方账号（official）与独立代理",
+                        c.label()
+                    );
+                }
+                if matches!(kind, Some(Kind::Official)) && !caps.official_accounts {
+                    bail!("{} 不支持官方账号管理", c.label());
+                }
             }
         }
-        Action::Edit { .. } | Action::Use { .. } | Action::Mv { .. } | Action::Rm { .. } => {
+        Action::Edit { .. } => {
             if let Some(c) = client {
-                if !c.capabilities().profiles {
+                if !c.capabilities().custom_api {
+                    bail!("{} 不支持自定义 API 编辑；官方账号改名请用 mv", c.label());
+                }
+            }
+        }
+        Action::Use { .. } | Action::Mv { .. } | Action::Rm { .. } => {
+            if let Some(c) = client {
+                if !c.capabilities().has_profiles() {
                     bail!(
-                        "{} 当前仅支持代理配置与桌面启动，不支持配置条目管理；请使用 acs --agent {} proxy 设置代理",
+                        "{} 当前不支持配置条目管理；请使用 acs --agent {} proxy 设置代理",
                         c.label(),
                         c.label().to_ascii_lowercase()
                     );
@@ -309,11 +347,8 @@ fn check_client_capability(action: &Action, selected: Option<ClientArg>) -> Resu
         }
         Action::ExportCustom { .. } | Action::ImportCustom { .. } => {
             if let Some(c) = client {
-                if !c.capabilities().profiles {
-                    bail!(
-                        "{} 当前仅支持代理配置与桌面启动，不支持自定义 API 配置导入导出",
-                        c.label()
-                    );
+                if !c.capabilities().custom_api {
+                    bail!("{} 不支持自定义 API 配置导入导出", c.label());
                 }
             }
         }
@@ -507,27 +542,36 @@ fn execute(store: Store, action: Action, selected: Option<ClientArg>) -> Result<
             fields,
         } => {
             let client: Client = required(agent, "add <agent> <kind> <name>")?.into();
-            let Some(agent) = client.as_agent() else {
-                bail!(
-                    "{} 当前仅支持代理配置与桌面启动，不支持添加账号或 API 配置",
-                    client.label()
-                );
-            };
             let mode: Mode = required(kind, "add <agent> <kind> <name>")?.into();
             let name = required(name, "add <agent> <kind> <name>")?;
+            if mode == Mode::Custom && !client.capabilities().custom_api {
+                bail!(
+                    "{} 不支持自定义 API 配置；仅支持官方账号（official）与独立代理",
+                    client.label()
+                );
+            }
             if mode == Mode::Official && !fields.is_empty() {
                 bail!("官方账号的凭据由官方客户端登录维护，请只给出名称")
             }
-            let id = prepare_add(&mut draft, agent, mode, &name, copy.as_deref(), &fields)?;
+            let id = prepare_add(&mut draft, client, mode, &name, copy.as_deref(), &fields)?;
             save(&mut session, &revision, &draft, client)?;
             eprintln!("配置 ID：{id}");
+            if client == Client::Antigravity {
+                eprintln!(
+                    "请在 Antigravity 桌面版或终端运行 agy 登录（桌面版与 agy CLI 共用同一份凭据）；登录后 acs 会自动归属到该账号"
+                );
+            }
             Ok(())
         }
         Action::Edit { target, fields } => {
-            let (agent, mode, id) = locate(&draft, &required(target, "请提供配置 ID 或名称")?)?;
-            if mode == Mode::Official {
+            let (client, mode, id) = locate(&draft, &required(target, "请提供配置 ID 或名称")?)?;
+            ensure_client_matches(selected, client, &id)?;
+            if mode == Mode::Official || !client.capabilities().custom_api {
                 bail!("官方账号的凭据由官方客户端登录维护；改名请用 mv")
             }
+            let agent = client
+                .as_agent()
+                .context("当前客户端不支持自定义 API 编辑")?;
             fields.apply(
                 draft
                     .agent_mut(agent)
@@ -535,32 +579,41 @@ fn execute(store: Store, action: Action, selected: Option<ClientArg>) -> Result<
                     .get_mut(&id)
                     .context("API 表单缺失")?,
             );
-            save(&mut session, &revision, &draft, agent.into())
+            save(&mut session, &revision, &draft, client)
         }
         Action::Use { target } => {
-            let (agent, mode, id) = locate(&draft, &required(target, "请提供配置 ID 或名称")?)?;
-            let target = draft.agent_mut(agent);
-            target.mode = mode;
-            target.library.select(mode, id);
-            save(&mut session, &revision, &draft, agent.into())
+            let (client, mode, id) = locate(&draft, &required(target, "请提供配置 ID 或名称")?)?;
+            ensure_client_matches(selected, client, &id)?;
+            match client.as_agent() {
+                Some(agent) => {
+                    let target = draft.agent_mut(agent);
+                    target.mode = mode;
+                    target.library.select(mode, id);
+                }
+                None => draft.antigravity.select(id),
+            }
+            save(&mut session, &revision, &draft, client)
         }
         Action::Mv { target, name } => {
-            let (agent, mode, id) = locate(&draft, &target)?;
-            draft.agent_mut(agent).rename(mode, &id, &name)?;
-            save(&mut session, &revision, &draft, agent.into())
+            let (client, mode, id) = locate(&draft, &target)?;
+            ensure_client_matches(selected, client, &id)?;
+            draft.rename_profile(client, mode, &id, &name)?;
+            save(&mut session, &revision, &draft, client)
         }
         Action::Rm { target, yes } => {
-            let (agent, mode, id) = locate(&draft, &required(target, "请提供配置 ID 或名称")?)?;
+            let (client, mode, id) = locate(&draft, &required(target, "请提供配置 ID 或名称")?)?;
+            ensure_client_matches(selected, client, &id)?;
             confirm(
                 yes,
-                &format!("删除 {} 的配置 {} 并保存？", agent.label(), id),
+                &format!("删除 {} 的配置 {} 并保存？", client.label(), id),
             )?;
-            draft.agent_mut(agent).delete(mode, &id)?;
-            save(&mut session, &revision, &draft, agent.into())
+            draft.delete_profile(client, mode, &id)?;
+            save(&mut session, &revision, &draft, client)
         }
         Action::Login { target } => {
-            let (agent, mode, id) = locate(&draft, &target)?;
-            if agent != Agent::Codex || mode != Mode::Official {
+            let (client, mode, id) = locate(&draft, &target)?;
+            ensure_client_matches(selected, client, &id)?;
+            if client != Client::Codex || mode != Mode::Official {
                 bail!("登录仅支持 Codex 官方账号配置")
             }
             if let Some(restart_recommended) = login_command(session.store.clone(), &id)? {
@@ -647,7 +700,7 @@ fn daemon_notice(restart_recommended: bool) {
 }
 fn prepare_add(
     draft: &mut Draft,
-    agent: Agent,
+    client: Client,
     mode: Mode,
     name: &str,
     copy: Option<&str>,
@@ -655,19 +708,21 @@ fn prepare_add(
 ) -> Result<String> {
     let copy_id = copy
         .map(|q| -> Result<String> {
-            let (a, m, id) = locate(draft, q)?;
-            if a != agent || m != Mode::Custom || mode != Mode::Custom {
+            let (c, m, id) = locate(draft, q)?;
+            if c != client || m != Mode::Custom || mode != Mode::Custom {
                 bail!("只能复制同一客户端的自定义 API 配置")
             }
             Ok(id)
         })
         .transpose()?;
-    let target = draft.agent_mut(agent);
-    let id = target.add(mode, name, copy_id.as_deref())?;
-    if mode == Mode::Custom {
-        fields.apply(target.custom_fields.get_mut(&id).context("API 表单缺失")?);
+    let id = draft.add_profile(client, mode, name, copy_id.as_deref())?;
+    if let Some(agent) = client.as_agent() {
+        let target = draft.agent_mut(agent);
+        if mode == Mode::Custom {
+            fields.apply(target.custom_fields.get_mut(&id).context("API 表单缺失")?);
+        }
+        target.mode = mode;
     }
-    target.mode = mode;
     Ok(id)
 }
 fn terminal() -> bool {

@@ -801,17 +801,92 @@ fn antigravity_cli_supports_proxy_listing_and_desktop_run_and_rejects_unsupporte
     assert_eq!(empty_plan["args"], serde_json::json!([]));
     assert_eq!(empty_plan["env"], serde_json::json!([]));
 
+    // Antigravity 官方账号新增、归属、切换、改名、删除全流程（隔离目录，不碰真实凭据管理器）。
+    let add_a = acs(
+        dir.path(),
+        &["add", "antigravity", "official", "ag工作账号"],
+    );
+    assert!(
+        add_a.status.success(),
+        "{}",
+        String::from_utf8_lossy(&add_a.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&add_a.stderr).contains("agy"),
+        "{}",
+        String::from_utf8_lossy(&add_a.stderr)
+    );
+    let ag_cred_path = dir.path().join("antigravity/credential.json");
+    assert!(!ag_cred_path.exists());
+    let cred_a = serde_json::to_vec(&serde_json::json!({
+        "token": {
+            "access_token": "example-ag-access-a",
+            "token_type": "Bearer",
+            "refresh_token": "example-ag-refresh-a",
+            "expiry": "2026-12-04T12:00:00Z",
+            "expires_in": 3599
+        },
+        "auth_method": "consumer",
+        "id_token_email": "work@example.com",
+        "writer_id": "vnd_example"
+    }))
+    .unwrap();
+    fs::create_dir_all(ag_cred_path.parent().unwrap()).unwrap();
+    fs::write(&ag_cred_path, &cred_a).unwrap();
+    let ls_a =
+        String::from_utf8_lossy(&ok(dir.path(), &["ls", "--agent", "antigravity"])).into_owned();
+    assert!(
+        ls_a.contains("ag工作账号") && ls_a.contains("work@example.com"),
+        "{ls_a}"
+    );
+
+    ok(
+        dir.path(),
+        &["add", "antigravity", "official", "ag个人账号"],
+    );
+    assert!(!ag_cred_path.exists());
+    let cred_b = serde_json::to_vec(&serde_json::json!({
+        "token": {
+            "access_token": "example-ag-access-b",
+            "token_type": "Bearer",
+            "refresh_token": "example-ag-refresh-b",
+            "expiry": "2026-12-04T12:00:00Z",
+            "expires_in": 3599
+        },
+        "auth_method": "consumer",
+        "id_token_email": "personal@example.com",
+        "writer_id": "vnd_example"
+    }))
+    .unwrap();
+    fs::write(&ag_cred_path, &cred_b).unwrap();
+    ok(dir.path(), &["--agent", "antigravity", "use", "ag工作账号"]);
+    assert_eq!(fs::read(&ag_cred_path).unwrap(), cred_a);
+    ok(
+        dir.path(),
+        &["--agent", "antigravity", "mv", "ag个人账号", "ag备用账号"],
+    );
+    ok(
+        dir.path(),
+        &["--agent", "antigravity", "rm", "ag备用账号", "--yes"],
+    );
+    let ls_after_rm =
+        String::from_utf8_lossy(&ok(dir.path(), &["ls", "--agent", "antigravity"])).into_owned();
+    assert!(
+        ls_after_rm.contains("ag工作账号") && !ls_after_rm.contains("ag备用账号"),
+        "{ls_after_rm}"
+    );
+
     // 不支持的命令明确报错，不得静默成功或落到 Codex / Claude。
     let codex_config = fs::read(dir.path().join("codex/config.toml")).unwrap();
     let bundle = dir.path().join("example-bundle.json");
     for args in [
-        vec!["add", "antigravity", "official", "example"],
-        vec!["add", "antigravity"],
-        vec!["--agent", "antigravity", "edit", "example codex"],
+        vec!["add", "antigravity", "custom", "example"],
+        vec!["--agent", "antigravity", "edit", "ag工作账号"],
         vec!["--agent", "antigravity", "use", "example codex"],
         vec!["--agent", "antigravity", "mv", "example codex", "renamed"],
         vec!["--agent", "antigravity", "rm", "example codex", "--yes"],
-        vec!["--agent", "antigravity", "login", "example codex"],
+        vec!["--agent", "antigravity", "login", "ag工作账号"],
+        vec!["login", "ag工作账号"],
         vec!["--agent", "antigravity", "repair", "--yes"],
         vec![
             "--agent",
@@ -829,7 +904,10 @@ fn antigravity_cli_supports_proxy_listing_and_desktop_run_and_rejects_unsupporte
         let out = acs(dir.path(), &args);
         assert!(!out.status.success(), "expected failure for {args:?}");
         let err = String::from_utf8_lossy(&out.stderr);
-        assert!(err.contains("Antigravity"), "{args:?}: {err}");
+        assert!(
+            err.contains("Antigravity") || err.contains("Codex"),
+            "{args:?}: {err}"
+        );
     }
     assert_eq!(
         fs::read(dir.path().join("codex/config.toml")).unwrap(),

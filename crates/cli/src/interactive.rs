@@ -233,8 +233,27 @@ impl App {
         Ok(app)
     }
     fn rows(&self) -> Vec<(Mode, acs_core::config::Profile)> {
+        let matches_filter = |p: &acs_core::config::Profile| {
+            format!(
+                "{} {} {}",
+                p.name.as_deref().unwrap_or(""),
+                p.email.as_deref().unwrap_or(""),
+                p.id
+            )
+            .to_lowercase()
+            .contains(&self.filter.to_lowercase())
+        };
         let Some(agent) = self.client.as_agent() else {
-            return Vec::new();
+            return self
+                .session
+                .original
+                .antigravity
+                .official_accounts
+                .iter()
+                .filter(|p| matches_filter(p))
+                .cloned()
+                .map(|p| (Mode::Official, p))
+                .collect();
         };
         let d = self.session.original.agent(agent);
         [Mode::Official, Mode::Custom]
@@ -243,16 +262,7 @@ impl App {
                 d.library
                     .profiles(m)
                     .iter()
-                    .filter(|p| {
-                        format!(
-                            "{} {} {}",
-                            p.name.as_deref().unwrap_or(""),
-                            p.email.as_deref().unwrap_or(""),
-                            p.id
-                        )
-                        .to_lowercase()
-                        .contains(&self.filter.to_lowercase())
-                    })
+                    .filter(|p| matches_filter(p))
                     .cloned()
                     .map(move |p| (m, p))
             })
@@ -263,7 +273,12 @@ impl App {
     }
     fn focus_current(&mut self) {
         let Some(agent) = self.client.as_agent() else {
-            self.index = 0;
+            let selected = &self.session.original.antigravity.selected_official;
+            self.index = self
+                .rows()
+                .iter()
+                .position(|(_, p)| p.id == *selected)
+                .unwrap_or(0);
             return;
         };
         let d = self.session.original.agent(agent);
@@ -304,7 +319,7 @@ impl App {
     }
     fn begin(&mut self, kind: FormKind) -> Result<()> {
         if matches!(kind, FormKind::Proxy) {
-            let label = if self.client.capabilities().profiles {
+            let label = if self.client.capabilities().custom_api {
                 "官方 HTTP 代理"
             } else {
                 "HTTP 代理"
@@ -324,46 +339,66 @@ impl App {
             self.detail_scroll = 0;
             return Ok(());
         }
-        let Some(agent) = self.client.as_agent() else {
-            bail!(
-                "{} 当前仅支持代理配置（p）与桌面启动（s）",
-                self.client.label()
-            );
-        };
-        let d = self.session.original.agent(agent);
-        let mut mode = Mode::Custom;
-        let mut fields = CustomFields::blank(agent);
-        let mut name = String::new();
-        if let Some((m, p)) = self.selected() {
-            mode = m;
-            name = p.name.unwrap_or_default();
-            if let Some(f) = d.custom_fields.get(&p.id) {
-                fields = f.clone();
-            }
+        if matches!(kind, FormKind::Custom(_)) && !self.client.capabilities().custom_api {
+            bail!("{} 不支持自定义 API 配置", self.client.label());
         }
-        let inputs = match &kind {
-            FormKind::Proxy => unreachable!(),
-            FormKind::Rename(_, _) => vec![Input::new("名称", name)],
-            FormKind::Custom(_) => custom_inputs(name, fields),
-            FormKind::New(copy) => {
-                if copy.is_none() {
-                    mode = Mode::Official;
-                    name = String::new();
-                    fields = CustomFields::blank(agent);
-                } else {
-                    name.push_str(" 副本");
+        if matches!(kind, FormKind::New(Some(_))) && !self.client.capabilities().custom_api {
+            bail!("{} 不支持复制自定义 API 配置", self.client.label());
+        }
+        if let Some(agent) = self.client.as_agent() {
+            let d = self.session.original.agent(agent);
+            let mut mode = Mode::Custom;
+            let mut fields = CustomFields::blank(agent);
+            let mut name = String::new();
+            if let Some((m, p)) = self.selected() {
+                mode = m;
+                name = p.name.unwrap_or_default();
+                if let Some(f) = d.custom_fields.get(&p.id) {
+                    fields = f.clone();
                 }
-                custom_inputs(name, fields)
             }
-        };
-        self.form = Some(Form {
-            kind,
-            mode,
-            original: inputs.iter().map(|i| i.value.clone()).collect(),
-            inputs,
-            focus: 0,
-            error: String::new(),
-        });
+            let inputs = match &kind {
+                FormKind::Proxy => unreachable!(),
+                FormKind::Rename(_, _) => vec![Input::new("名称", name)],
+                FormKind::Custom(_) => custom_inputs(name, fields),
+                FormKind::New(copy) => {
+                    if copy.is_none() {
+                        mode = Mode::Official;
+                        name = String::new();
+                        fields = CustomFields::blank(agent);
+                    } else {
+                        name.push_str(" 副本");
+                    }
+                    custom_inputs(name, fields)
+                }
+            };
+            self.form = Some(Form {
+                kind,
+                mode,
+                original: inputs.iter().map(|i| i.value.clone()).collect(),
+                inputs,
+                focus: 0,
+                error: String::new(),
+            });
+        } else {
+            let name = match &kind {
+                FormKind::Rename(_, _) => self
+                    .selected()
+                    .and_then(|(_, p)| p.name)
+                    .unwrap_or_default(),
+                FormKind::New(None) => String::new(),
+                FormKind::Proxy | FormKind::Custom(_) | FormKind::New(Some(_)) => unreachable!(),
+            };
+            let inputs = vec![Input::new("名称", name)];
+            self.form = Some(Form {
+                kind,
+                mode: Mode::Official,
+                original: inputs.iter().map(|i| i.value.clone()).collect(),
+                inputs,
+                focus: 0,
+                error: String::new(),
+            });
+        }
         self.detail_scroll = 0;
         Ok(())
     }
@@ -472,8 +507,7 @@ impl App {
         match &f.kind {
             FormKind::Proxy => draft.set_client_proxy(self.client, f.get(0)),
             FormKind::Rename(id, m) => {
-                let agent = self.client.as_agent().context("当前客户端不支持配置改名")?;
-                draft.agent_mut(agent).rename(*m, id, &f.get(0))?;
+                draft.rename_profile(self.client, *m, id, &f.get(0))?;
             }
             FormKind::Custom(id) => {
                 let agent = self
@@ -485,9 +519,8 @@ impl App {
                 d.custom_fields.insert(id.clone(), fields_from(f, 0));
             }
             FormKind::New(copy) => {
-                let agent = self.client.as_agent().context("当前客户端不支持新增配置")?;
-                let d = draft.agent_mut(agent);
-                let id = d.add(
+                let id = draft.add_profile(
+                    self.client,
                     f.mode,
                     &f.get(0),
                     if f.mode == Mode::Custom {
@@ -496,12 +529,16 @@ impl App {
                         None
                     },
                 )?;
-                if f.mode == Mode::Custom {
-                    d.custom_fields.insert(id.clone(), fields_from(f, 0));
-                } else {
+                if let Some(agent) = self.client.as_agent() {
+                    let d = draft.agent_mut(agent);
+                    if f.mode == Mode::Custom {
+                        d.custom_fields.insert(id.clone(), fields_from(f, 0));
+                    }
+                    d.mode = f.mode;
+                }
+                if f.mode == Mode::Official {
                     created_official = Some(id);
                 }
-                d.mode = f.mode;
             }
         }
         self.save(&draft)?;
@@ -511,6 +548,10 @@ impl App {
             self.filter.clear();
             if self.client.capabilities().oauth_login {
                 self.ask_login(id);
+            } else if self.client == Client::Antigravity {
+                self.message =
+                    "已保存 Antigravity 官方账号；请在桌面版或终端运行 agy 登录（桌面版与 agy CLI 共用凭据）"
+                        .into();
             } else {
                 self.message = "已保存 Claude 官方账号；请启动 Claude 客户端完成登录".into();
             }
@@ -641,15 +682,12 @@ impl App {
                     }
                     Confirm::Repair => return Effect::Repair,
                     Confirm::Delete(id, m) => {
-                        if let Some(agent) = self.client.as_agent() {
-                            let mut d = self.session.original.clone();
-                            let r = d
-                                .agent_mut(agent)
-                                .delete(m, &id)
-                                .and_then(|_| self.save(&d));
-                            self.result(r, "已删除并保存");
-                            self.index = self.index.min(self.rows().len().saturating_sub(1));
-                        }
+                        let mut d = self.session.original.clone();
+                        let r = d
+                            .delete_profile(self.client, m, &id)
+                            .and_then(|_| self.save(&d));
+                        self.result(r, "已删除并保存");
+                        self.index = self.index.min(self.rows().len().saturating_sub(1));
                     }
                     Confirm::Launch | Confirm::RestartDaemon { .. } => {}
                 }
@@ -737,7 +775,7 @@ impl App {
             KeyCode::PageDown => self.detail_scroll = self.detail_scroll.saturating_add(5),
             KeyCode::PageUp => self.detail_scroll = self.detail_scroll.saturating_sub(5),
             KeyCode::Char('/') => {
-                if !self.client.capabilities().profiles {
+                if !self.client.capabilities().has_profiles() {
                     self.result(
                         Err(anyhow::anyhow!(
                             "{} 当前仅支持代理配置（p）与桌面启动（s）",
@@ -753,15 +791,21 @@ impl App {
             KeyCode::Char('?') => self.help = true,
             KeyCode::Char('n') => {
                 let r = self.begin(FormKind::New(None));
-                self.type_picker = r.is_ok();
-                self.result(r, "新增配置：先选择官方账号或自定义 API");
+                let caps = self.client.capabilities();
+                if caps.official_accounts && caps.custom_api {
+                    self.type_picker = r.is_ok();
+                    self.result(r, "新增配置：先选择官方账号或自定义 API");
+                } else {
+                    self.type_picker = false;
+                    self.result(r, "新增官方账号 · 填写名称后 F2 保存");
+                }
             }
             KeyCode::Char('p') => {
                 let r = self.begin(FormKind::Proxy);
-                let hint = if self.client.capabilities().profiles {
+                let hint = if self.client.capabilities().custom_api {
                     "编辑官方代理 · F2 保存"
                 } else {
-                    "编辑代理 · F2 保存"
+                    "编辑桌面版代理 · F2 保存"
                 };
                 self.result(r, hint);
             }
@@ -770,7 +814,7 @@ impl App {
                 self.confirm = Some(Confirm::RestartDaemon { changed: false });
             }
             KeyCode::Char('h') => {
-                if !self.client.capabilities().profiles {
+                if !self.client.capabilities().history_repair {
                     self.result(
                         Err(anyhow::anyhow!(
                             "{} 不支持历史对话修复；仅 Codex 支持",
@@ -787,31 +831,18 @@ impl App {
                 self.result(r, "已重新读取配置");
             }
             _ => {
-                if !self.client.capabilities().profiles {
-                    match k.code {
-                        KeyCode::Enter | KeyCode::Char('e') => {
-                            let r = self.begin(FormKind::Proxy);
-                            self.result(r, "编辑代理 · F2 保存");
-                        }
-                        KeyCode::Char('c' | 'r' | 'd' | 'l') => {
-                            self.result(
-                                Err(anyhow::anyhow!(
-                                    "{} 当前仅支持代理配置（p）与桌面启动（s）",
-                                    self.client.label()
-                                )),
-                                "",
-                            );
-                        }
-                        _ => {}
-                    }
-                } else if let Some((m, p)) = self.selected() {
-                    let agent = self.client.as_agent().expect("支持配置的客户端必为 Agent");
+                if let Some((m, p)) = self.selected() {
                     match k.code {
                         KeyCode::Enter => {
                             let mut draft = self.session.original.clone();
-                            let d = draft.agent_mut(agent);
-                            d.mode = m;
-                            d.library.select(m, p.id);
+                            match self.client.as_agent() {
+                                Some(agent) => {
+                                    let d = draft.agent_mut(agent);
+                                    d.mode = m;
+                                    d.library.select(m, p.id);
+                                }
+                                None => draft.antigravity.select(p.id),
+                            }
                             let r = self.save(&draft);
                             self.result(r, "已设为当前；未启动客户端");
                         }
@@ -836,6 +867,13 @@ impl App {
                         KeyCode::Char('l') => {
                             if self.client.capabilities().oauth_login && m == Mode::Official {
                                 self.ask_login(p.id);
+                            } else if self.client == Client::Antigravity {
+                                self.result(
+                                    Err(anyhow::anyhow!(
+                                        "Antigravity 账号请在桌面版或终端运行 agy 登录（两者共用凭据）"
+                                    )),
+                                    "",
+                                );
                             } else {
                                 self.result(
                                     Err(anyhow::anyhow!(
@@ -847,6 +885,15 @@ impl App {
                         }
                         _ => {}
                     }
+                } else if self.client == Client::Antigravity
+                    && matches!(k.code, KeyCode::Char('c' | 'l'))
+                {
+                    let msg = if k.code == KeyCode::Char('c') {
+                        "Antigravity 不支持自定义 API 配置"
+                    } else {
+                        "Antigravity 账号请在桌面版或终端运行 agy 登录（两者共用凭据）"
+                    };
+                    self.result(Err(anyhow::anyhow!(msg)), "");
                 }
             }
         }
@@ -936,21 +983,26 @@ fn run_tui(
             }
             app.begin(FormKind::New(copy))?;
             let form = app.form.as_mut().unwrap();
-            if let Some(k) = kind {
-                form.mode = k.into();
+            if app.client.capabilities().custom_api {
+                if let Some(k) = kind {
+                    form.mode = k.into();
+                } else {
+                    app.type_picker = true;
+                }
+                let mut f = fields_from(form, 0);
+                fields.apply(&mut f);
+                form.inputs = custom_inputs(name.unwrap_or_else(|| form.get(0)), f);
             } else {
-                app.type_picker = true;
+                form.mode = Mode::Official;
+                form.inputs = vec![Input::new("名称", name.unwrap_or_else(|| form.get(0)))];
             }
-            let mut f = fields_from(form, 0);
-            fields.apply(&mut f);
-            form.inputs = custom_inputs(name.unwrap_or_else(|| form.get(0)), f);
             form.original = form.inputs.iter().map(|i| i.value.clone()).collect();
         }
         Some(Action::Edit {
             target: Some(q), ..
         }) => {
-            let (a, m, id) = locate(&app.session.original, &q)?;
-            app.client = a.into();
+            let (c, m, id) = locate(&app.session.original, &q)?;
+            app.client = c;
             app.index = app.rows().iter().position(|(_, p)| p.id == id).unwrap_or(0);
             app.begin(if m == Mode::Custom {
                 FormKind::Custom(id)
@@ -1220,7 +1272,7 @@ mod tests {
         assert_eq!(i.value, "中日文");
     }
     #[test]
-    fn antigravity_tui_edits_proxy_confirms_desktop_launch_and_rejects_unsupported_actions() {
+    fn antigravity_tui_manages_accounts_proxy_desktop_launch_and_rejects_unsupported_actions() {
         let (_dir, mut app) = fixture();
         let codex_config =
             std::fs::read(app.session.store.roots.codex.join("config.toml")).unwrap();
@@ -1240,10 +1292,65 @@ mod tests {
             }
         }
         // 不支持的操作报错且不改动其他客户端。
-        key(&mut app, KeyCode::Char('n'));
-        assert!(app.form.is_none() && app.error);
         key(&mut app, KeyCode::Char('h'));
         assert!(app.confirm.is_none() && app.error);
+        key(&mut app, KeyCode::Char('c'));
+        assert!(app.form.is_none() && app.error);
+
+        // n 直接进入单字段新增官方账号表单（不弹出官方 / API 二选一）。
+        key(&mut app, KeyCode::Char('n'));
+        assert!(!app.type_picker && app.form.is_some());
+        assert_eq!(app.form.as_ref().unwrap().count(), 1);
+        for c in "工作账号".chars() {
+            key(&mut app, KeyCode::Char(c));
+        }
+        key(&mut app, KeyCode::F(2));
+        assert!(app.form.is_none() && !app.error);
+        assert_eq!(app.session.original.antigravity.official_accounts.len(), 1);
+        assert!(app.message.contains("agy"), "{}", app.message);
+
+        // 账号详情页仍清楚展示桌面版代理不影响 agy CLI 以及凭据共用提示。
+        let detail_screen = grid(&app, 120, 32);
+        assert!(detail_screen.contains("工作账号"), "{detail_screen}");
+        assert!(detail_screen.contains("不影响 agy CLI"), "{detail_screen}");
+        assert!(detail_screen.contains("共用"), "{detail_screen}");
+
+        // r 改名、n 新增第二账号并 Enter 切换。
+        key(&mut app, KeyCode::Char('r'));
+        assert!(app.form.is_some());
+        app.form.as_mut().unwrap().inputs[0] = Input::new("名称", "主力账号".into());
+        key(&mut app, KeyCode::F(2));
+        assert_eq!(
+            app.session.original.antigravity.official_accounts[0]
+                .name
+                .as_deref(),
+            Some("主力账号")
+        );
+
+        key(&mut app, KeyCode::Char('n'));
+        for c in "备用账号".chars() {
+            key(&mut app, KeyCode::Char(c));
+        }
+        key(&mut app, KeyCode::F(2));
+        assert_eq!(app.session.original.antigravity.official_accounts.len(), 2);
+        let first_id = app.session.original.antigravity.official_accounts[0]
+            .id
+            .clone();
+        key(&mut app, KeyCode::Up);
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(app.session.original.antigravity.selected_official, first_id);
+
+        // d 删除确认。
+        key(&mut app, KeyCode::Down);
+        key(&mut app, KeyCode::Char('d'));
+        assert!(app.confirm.is_some());
+        key(&mut app, KeyCode::Char('y'));
+        assert_eq!(app.session.original.antigravity.official_accounts.len(), 1);
+
+        // l 提示由客户端登录，不弹出 OAuth。
+        key(&mut app, KeyCode::Char('l'));
+        assert!(app.login.is_none() && app.error && app.message.contains("agy"));
+
         // 编辑并保存 Antigravity 代理。
         key(&mut app, KeyCode::Char('p'));
         assert!(app.form.is_some());
@@ -1471,7 +1578,7 @@ mod tests {
                 }
             }
             9 => {
-                if client.capabilities().profiles {
+                if client.capabilities().has_profiles() && !app.rows().is_empty() {
                     key(&mut app, KeyCode::Char('r'));
                 } else {
                     key(&mut app, KeyCode::Char('p'));
@@ -1519,15 +1626,19 @@ mod tests {
         base.session
             .original
             .set_client_proxy(Client::Antigravity, "http://proxy.example.test:7890".into());
+        base.session
+            .original
+            .add_profile(Client::Antigravity, Mode::Official, "example ag 账号", None)
+            .unwrap();
         let keys = keys();
         let sizes = [(120, 32), (80, 24), (60, 20), (20, 8), (1, 1), (0, 0)];
         for client in Client::ALL {
             let kinds: Vec<usize> = if client.capabilities().daemon_restart {
                 (0..27).collect()
-            } else if client.capabilities().profiles {
+            } else if client.capabilities().custom_api {
                 (0..25).collect()
             } else {
-                vec![0, 6, 9, 11, 14]
+                vec![0, 1, 5, 6, 7, 8, 9, 11, 14]
             };
             for kind in kinds {
                 for (i, key) in keys.iter().enumerate() {

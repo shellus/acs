@@ -105,6 +105,8 @@ pub(super) fn draw(f: &mut Frame, app: &App) {
                 .and_then(|p| p.name.as_deref())
                 .unwrap_or("外部配置 / 尚未入库");
             format!("{} · {}", d.mode.label(), name)
+        } else if let Some(p) = app.session.original.antigravity.selected() {
+            format!("官方账号 · {}", p.name.as_deref().unwrap_or("未命名"))
         } else {
             let proxy = app.session.original.client_proxy(*client);
             format!(
@@ -148,9 +150,7 @@ pub(super) fn draw(f: &mut Frame, app: &App) {
             },
         );
     }
-    if !app.client.capabilities().profiles {
-        proxy_client_view(f, body, app);
-    } else if body.width >= 80 {
+    if body.width >= 80 {
         let [left, right] = Layout::horizontal([
             Constraint::Length((body.width / 3).clamp(26, 38)),
             Constraint::Min(1),
@@ -187,8 +187,8 @@ pub(super) fn draw(f: &mut Frame, app: &App) {
         "↑↓/Tab 字段 · ←→ 光标 · F2 保存 · Esc 取消 · Ctrl+U 清空"
     } else if app.filtering {
         "/ 过滤输入 · Enter 应用 · Esc 返回"
-    } else if !app.client.capabilities().profiles {
-        "p/e/Enter 编辑代理 · s 启动桌面版 · R 重载 · Tab 切换 · v 环境 · ? 帮助 · q 退出"
+    } else if app.client == Client::Antigravity {
+        "n新增 Enter当前 r改名 d删除 p桌面代理 s启动桌面版 /过滤 ?帮助 q退出"
     } else if app.client == Client::Claude {
         "终端运行 claude /login 登录 · ↑↓ Tab Enter e n c r d s p / ? q"
     } else if app
@@ -378,19 +378,17 @@ fn environment_help(f: &mut Frame, area: Rect) {
     f.render_widget(Clear, r);
     f.render_widget(Paragraph::new("环境页按键\nR / r 重新同步来源、读取安装版本与漂移\na 查看应用确认；y 应用展示的计划；n / Esc 取消\nd 诊断依赖、来源、安装与受管状态\n↑↓ / j k 逐行滚动；PgUp / PgDn 翻页；Home / End\nTab / ←→ 切换账号与环境页；Esc / q 返回账号\n\n加载或应用时仍可滚动与查看帮助。\n阶段计数来自核心，等待时间持续更新。\n事务不能中断；Ctrl+C 请求任务完成后退出。\n计划变化会拒绝旧计划，刷新后需要再次确认。\n\n? / Esc 关闭帮助").wrap(Wrap { trim: false }).block(panel("环境帮助")), r);
 }
-fn proxy_client_view(f: &mut Frame, area: Rect, app: &App) {
-    if let Some(form) = app.form.as_ref().filter(|_| !app.type_picker) {
-        return form_view(f, area, form);
-    }
-    let proxy = app.session.original.client_proxy(app.client);
+fn antigravity_empty_detail(f: &mut Frame, area: Rect, app: &App) {
+    let proxy = app.session.original.client_proxy(Client::Antigravity);
     let mut lines = vec![
-        Line::styled(
-            format!("{}  ·  桌面启动与代理", app.client.label()),
-            accent(),
-        ),
+        Line::styled("Antigravity  ·  官方账号与桌面代理", accent()),
         Line::from(vec![
-            Span::styled("当前能力：", accent()),
-            Span::raw("独立 HTTP 代理配置与桌面版启动（不含账号或自定义 API）"),
+            Span::styled("账号管理：", accent()),
+            Span::raw("尚无已保存账号；按 n 新增后在桌面版或终端运行 agy 登录"),
+        ]),
+        Line::from(vec![
+            Span::styled("凭据范围：", accent()),
+            Span::raw("桌面版与 agy CLI 共用登录凭据；切换前请先完全退出 Antigravity 与 agy"),
         ]),
         Line::from(vec![
             Span::styled("HTTP 代理：", accent()),
@@ -401,8 +399,8 @@ fn proxy_client_view(f: &mut Frame, area: Rect, app: &App) {
             }),
         ]),
         Line::from(vec![
-            Span::styled("生效范围：", accent()),
-            Span::raw("仅用于从 acs 启动桌面版，不影响 agy CLI；不修改系统代理或客户端文件"),
+            Span::styled("代理范围：", accent()),
+            Span::raw("仅用于从 acs 启动桌面版，不影响 agy CLI"),
         ]),
         Line::from(vec![
             Span::styled("启动注入：", accent()),
@@ -414,12 +412,6 @@ fn proxy_client_view(f: &mut Frame, area: Rect, app: &App) {
                 )
             }),
         ]),
-        Line::from(vec![
-            Span::styled("运行提示：", accent()),
-            Span::raw(
-                "若 Antigravity 已在运行，请先完全退出（含托盘或后台进程）再按 s 启动，否则代理设置不会生效",
-            ),
-        ]),
     ];
     if cfg!(target_os = "linux") {
         lines.push(Line::from(vec![
@@ -429,23 +421,19 @@ fn proxy_client_view(f: &mut Frame, area: Rect, app: &App) {
     }
     lines.push(Line::raw(""));
     lines.push(Line::styled(
-        "按 p / e / Enter 编辑或清空代理；按 s 显式启动桌面版",
+        "按 n 新增官方账号；按 p 编辑或清空桌面代理；按 s 显式启动桌面版",
         accent(),
     ));
     f.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
             .scroll((app.detail_scroll, 0))
-            .block(panel("代理与启动 · PgUp/PgDn 滚动")),
+            .block(panel("详情 · PgUp/PgDn 滚动")),
         area,
     );
 }
 fn list(f: &mut Frame, area: Rect, app: &App) {
-    let Some(agent) = app.client.as_agent() else {
-        return;
-    };
     let rows = app.rows();
-    let d = app.session.original.agent(agent);
     let mut items = Vec::new();
     let mut previous = None;
     let mut at = None;
@@ -460,7 +448,13 @@ fn list(f: &mut Frame, area: Rect, app: &App) {
         if index == app.index {
             at = Some(items.len());
         }
-        let current = d.mode == *mode && d.library.selection(*mode) == p.id;
+        let current = match app.client.as_agent() {
+            Some(agent) => {
+                let d = app.session.original.agent(agent);
+                d.mode == *mode && d.library.selection(*mode) == p.id
+            }
+            None => app.session.original.antigravity.selected_official == p.id,
+        };
         let s = format!(
             "{} {}",
             if current { "*" } else { " " },
@@ -483,7 +477,11 @@ fn list(f: &mut Frame, area: Rect, app: &App) {
         items.push(ListItem::new(Line::from(spans)));
     }
     if items.is_empty() {
-        items.push(ListItem::new("没有配置；n 新增"));
+        items.push(ListItem::new(if app.client == Client::Antigravity {
+            "暂无账号；n 新增，p 代理"
+        } else {
+            "没有配置；n 新增"
+        }));
     }
     let mut state = ListState::default().with_selected(at);
     f.render_stateful_widget(
@@ -500,6 +498,9 @@ fn detail(f: &mut Frame, area: Rect, app: &App) {
         return form_view(f, area, form);
     }
     let Some((mode, p)) = app.selected() else {
+        if app.client == Client::Antigravity {
+            return antigravity_empty_detail(f, area, app);
+        }
         f.render_widget(
             Paragraph::new("n 新增配置\nTab 切换客户端\n? 查看全部按键").block(panel("详情")),
             area,
@@ -507,6 +508,79 @@ fn detail(f: &mut Frame, area: Rect, app: &App) {
         return;
     };
     let Some(agent) = app.client.as_agent() else {
+        let ag = &app.session.original.antigravity;
+        let current = ag.selected_official == p.id;
+        let proxy = ag.proxy_url.as_str();
+        let mut lines = vec![Line::styled(
+            format!(
+                "{}  ·  {}",
+                p.name.as_deref().unwrap_or("未命名"),
+                if current { "当前生效" } else { "仅查看" }
+            ),
+            accent(),
+        )];
+        let values = [
+            ("ID", p.id.clone()),
+            ("类型", Mode::Official.label().into()),
+            (
+                "账号",
+                p.email
+                    .or(p.account_name)
+                    .unwrap_or_else(|| "尚未绑定账号".into()),
+            ),
+            (
+                "登录状态",
+                if p.official_auth.is_some() {
+                    "已保存本地凭据；有效性由客户端验证".into()
+                } else {
+                    "未登录；请在 Antigravity 桌面版或终端运行 agy 登录".into()
+                },
+            ),
+            (
+                "凭据范围",
+                "桌面版与 agy CLI 共用；切换或保存需先完全退出 Antigravity 与 agy".into(),
+            ),
+            (
+                "桌面代理",
+                if proxy.is_empty() {
+                    "直连（留空不注入代理；不借用 Codex / Claude 代理）".into()
+                } else {
+                    proxy.into()
+                },
+            ),
+            ("代理范围", "仅用于从 acs 启动桌面版，不影响 agy CLI".into()),
+        ];
+        for (label, value) in values {
+            lines.push(Line::from(vec![
+                Span::styled(format!("{label}："), accent()),
+                Span::raw(if value.is_empty() {
+                    "（空）".into()
+                } else {
+                    value
+                }),
+            ]));
+        }
+        for hint in app
+            .session
+            .profile_hints_for(Client::Antigravity, Mode::Official, &p.id)
+        {
+            lines.push(Line::styled(format!("提示：{hint}"), danger()));
+        }
+        if cfg!(target_os = "linux") {
+            lines.push(Line::from(vec![
+                Span::styled("平台说明：", accent()),
+                Span::raw(
+                    "Linux 不自动查找桌面客户端；需要时可用 acs --agent antigravity run --executable <路径>",
+                ),
+            ]));
+        }
+        f.render_widget(
+            Paragraph::new(lines)
+                .wrap(Wrap { trim: false })
+                .scroll((app.detail_scroll, 0))
+                .block(panel("详情 · PgUp/PgDn 滚动完整值")),
+            area,
+        );
         return;
     };
     let d = app.session.original.agent(agent);
@@ -907,7 +981,7 @@ pub(super) fn confirmation(f: &mut Frame, title: &str) {
 fn help(f: &mut Frame, area: Rect) {
     let r = centered(area, 76, 22);
     f.render_widget(Clear, r);
-    let help="查看与导航\n↑↓ / j k 选择配置；Tab / ←→ 切换 Codex、Claude、Antigravity 与环境\nv / F3 进入环境页\nPgUp / PgDn 滚动完整详情；/ 过滤；R 重新读取\n\n配置操作（成功即保存）\nEnter 设为当前（Antigravity 为编辑代理）；e 编辑；n 先选类型再新增；c 复制\nr 改名；d 删除（y 确认）；p 客户端代理（官方 / Antigravity）\nl Codex 登录确认；确认处 p 就地保存代理后登录\ns 显式启动；h 修复 Codex 历史（备份并确认）\nb 重启 Codex app-server daemon（确认后执行）\n\n表单\n↑↓ / Tab 切换字段；←→ 光标；Home / End\nCtrl+U 清空；F2 / Ctrl+S 保存；Esc 取消\n仅修改过的表单需要确认放弃；确认框 Esc 继续编辑\n\nq / Esc 退出；Ctrl+C 从任意界面退出并恢复终端\n? / Esc 关闭帮助";
+    let help="查看与导航\n↑↓ / j k 选择配置；Tab / ←→ 切换 Codex、Claude、Antigravity 与环境\nv / F3 进入环境页\nPgUp / PgDn 滚动完整详情；/ 过滤；R 重新读取\n\n配置操作（成功即保存）\nEnter 设为当前；e 编辑 / 改名；n 新增；c 复制自定义 API\nr 改名；d 删除（y 确认）；p 客户端代理（官方 / Antigravity 桌面版）\nl Codex 登录确认；确认处 p 就地保存代理后登录\ns 显式启动；h 修复 Codex 历史（备份并确认）\nb 重启 Codex app-server daemon（确认后执行）\n\n表单\n↑↓ / Tab 切换字段；←→ 光标；Home / End\nCtrl+U 清空；F2 / Ctrl+S 保存；Esc 取消\n仅修改过的表单需要确认放弃；确认框 Esc 继续编辑\n\nq / Esc 退出；Ctrl+C 从任意界面退出并恢复终端\n? / Esc 关闭帮助";
     f.render_widget(
         Paragraph::new(help)
             .wrap(Wrap { trim: false })
