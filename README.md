@@ -24,7 +24,7 @@ Codex、Claude 与 Antigravity 各自独立生效：可以 Codex 停在官方账
 2. 填写并点击当前页的“保存配置”。保存不会启动或停止客户端。
 3. 点击底部“启动”。未保存修改或外部配置变化会阻止启动，并保留草稿。
 
-Antigravity 提供官方账号管理与切换、独立 HTTP 代理配置和桌面版启动三项能力，不含自定义 API、内置 OAuth、历史修复或环境管理。Antigravity 桌面版与 `agy` CLI 共用系统凭据存储中的同一份登录凭据（`gemini:antigravity`）：在 acs 中新增账号并保存会清空当前活动凭据，随后在桌面版或终端运行 `agy` 完成登录，acs 会自动将当前凭据归属到该账号；切换账号时会同步切换桌面版与 `agy` CLI 的登录态，切换或修改凭据前须先完全退出 Antigravity 桌面版与 `agy` CLI，且仅凭本地凭据存在不代表账号有效。代理非空时启动桌面版同时注入 `--proxy-server` 与 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`（自动覆盖 `localhost,127.0.0.1,::1`），留空时两者都不注入；该代理仅用于从 acs 启动桌面版，不影响 `agy` CLI，也不修改系统代理或用户环境变量。启动前检查 Antigravity 是否已在运行，已在运行时不停止它并提示先完全退出再启动。
+Antigravity 提供官方账号管理与切换、独立 HTTP 代理配置和桌面版启动三项能力，不含自定义 API、内置 OAuth、历史修复或环境管理。Antigravity 桌面版与 `agy` CLI 共用系统凭据存储中的同一份登录凭据（`gemini:antigravity`）：在 acs 中新增账号并保存时，若当前登录尚未归属任何账号，会直接归属到新账号；否则清空活动凭据，随后在桌面版或终端运行 `agy` 完成登录，acs 会自动将当前凭据归属到该账号；切换账号时会同步切换桌面版与 `agy` CLI 的登录态，切换或修改凭据前须先完全退出 Antigravity 桌面版与 `agy` CLI，且仅凭本地凭据存在不代表账号有效。代理非空时启动桌面版同时注入 `--proxy-server` 与 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`（自动覆盖 `localhost,127.0.0.1,::1`），留空时两者都不注入；该代理仅用于从 acs 启动桌面版，不影响 `agy` CLI，也不修改系统代理或用户环境变量。启动前检查 Antigravity 是否已在运行，已在运行时不停止它并提示先完全退出再启动。
 
 官方账号可通过官方客户端登录；Codex 还支持 CLI 生成 PKCE 授权链接，在其他机器的浏览器登录后将完整回调 URL 粘贴回终端。后续 token 刷新由官方客户端负责；本地存在凭据不代表账号有效。Claude 桌面版与 Claude Code 命令行的登录互不共享：acs 按账号保存并切换命令行的 `~/.claude/.credentials.json`，新增或尚未登录的 Claude 官方账号保存后命令行处于未登录状态，需在终端运行 `claude /login`，之后 acs 会把凭据归到该账号。桌面版的登录态由桌面版自己保存，acs 只切换 1P/3P，不切换桌面版登录的官方账号。官方模式可设置客户端共用的 HTTP 代理，每条自定义 API 配置也可单独设置代理（海外中转站等）。Codex 自定义模式直连时只阻断 Electron 外壳的指定云端域名，不阻断内置 app-server 访问自定义 API；配置了代理时改走代理，不再阻断。
 

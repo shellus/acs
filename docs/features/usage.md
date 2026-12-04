@@ -39,7 +39,7 @@ Claude 桌面版不读取 `settings.json` 的 `ANTHROPIC_*`，自定义 API 通�
 
 Codex 桌面版在自定义 API 模式直连时阻断 Electron 外壳的 OpenAI 云端域名，避免请求长时间卡住；该配置设置了代理时改为通过代理访问，不再阻断。
 
-Antigravity 作为与 Codex、Claude 并列的第三个客户端，提供官方账号管理与切换、独立 HTTP 代理设置与桌面版启动三项能力，不提供自定义 API、内置 OAuth、历史修复或下载入口。Antigravity 桌面版与 `agy` CLI 共用系统凭据存储中的 `gemini:antigravity`（Windows 凭据管理器、macOS Keychain、Linux Secret Service）：在 acs 中添加新账号并保存后会清空活动凭据，随后在 Antigravity 桌面版或终端运行 `agy` 登录，再次打开或重新读取时 acs 会自动将该凭据归属到当前选中账号；切换到其他已登录账号并保存即可恢复对应快照，同步作用于桌面版与 `agy` CLI。修改或切换凭据前须先完全退出 Antigravity 桌面版（含托盘与后台进程）与 `agy` CLI，进程仍在运行或检测失败时会阻止修改。代理非空时，启动桌面版同时注入 `--proxy-server` 与 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`（覆盖 `localhost,127.0.0.1,::1`）及 `NODE_USE_ENV_PROXY=1`；代理留空时两者都不注入。该代理仅用于从 acs 启动桌面版，不影响 `agy` CLI；acs 不借用 Codex 或 Claude 的代理，也不修改系统代理或用户环境变量。若 Antigravity 已在运行，点击“启动”不会停止它，而是提示先完全退出再启动。
+Antigravity 作为与 Codex、Claude 并列的第三个客户端，提供官方账号管理与切换、独立 HTTP 代理设置与桌面版启动三项能力，不提供自定义 API、内置 OAuth、历史修复或下载入口。Antigravity 桌面版与 `agy` CLI 共用系统凭据存储中的 `gemini:antigravity`（Windows 凭据管理器、macOS Keychain、Linux Secret Service）：在 acs 中添加新账号并保存时，若当前登录尚未归属任何已保存账号，会直接归属到新账号而不清空；否则清空活动凭据，随后在 Antigravity 桌面版或终端运行 `agy` 登录，再次打开或重新读取时 acs 会自动将该凭据归属到当前选中账号；切换到其他已登录账号并保存即可恢复对应快照，同步作用于桌面版与 `agy` CLI。修改或切换凭据前须先完全退出 Antigravity 桌面版（含托盘与后台进程）与 `agy` CLI，进程仍在运行或检测失败时会阻止修改。代理非空时，启动桌面版同时注入 `--proxy-server` 与 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`（覆盖 `localhost,127.0.0.1,::1`）及 `NODE_USE_ENV_PROXY=1`；代理留空时两者都不注入。该代理仅用于从 acs 启动桌面版，不影响 `agy` CLI；acs 不借用 Codex 或 Claude 的代理，也不修改系统代理或用户环境变量。若 Antigravity 已在运行，点击“启动”不会停止它，而是提示先完全退出再启动。
 
 窗口尺寸、位置和最大化状态在退出时记住，下次打开按记住的几何还原；记住的位置不在任何显示器上时改由系统摆放。最大化或最小化期间的尺寸不覆盖手动调整过的还原尺寸。
 

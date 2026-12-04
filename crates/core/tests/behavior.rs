@@ -1200,7 +1200,7 @@ fn antigravity_official_accounts_capture_switch_logout_delete_and_preserve_agent
     // 兼容只有 proxy_url 的既有 profiles.json，且无账号时保存代理不触碰活动凭据。
     fs::create_dir_all(&store.roots.acs).unwrap();
     fs::create_dir_all(&store.roots.antigravity).unwrap();
-    let initial_cred = sample_ag_cred("existing@example.com", "example-existing-token");
+    let initial_cred = sample_ag_cred("Work@Example.com", "example-existing-token");
     fs::write(&cred_path, &initial_cred).unwrap();
     fs::write(
         store.roots.acs.join("profiles.json"),
@@ -1227,19 +1227,25 @@ fn antigravity_official_accounts_capture_switch_logout_delete_and_preserve_agent
         .add_profile(Client::Antigravity, Mode::Custom, "example custom", None)
         .is_err());
 
-    // 新增账号 A 并保存：清空当前活动凭据以待登录，且不改动 Codex/Claude 文件。
+    // 首次新增账号 A 并保存：尚未入库的现有登录归属到账号 A，不清空活动凭据，且不改动 Codex/Claude 文件。
     let mut d = view.draft.clone();
     let id_a = d
         .add_profile(Client::Antigravity, Mode::Official, "工作账号", None)
         .unwrap();
-    let _view = session
+    let view_a = session
         .save_client(&view.revision, &d, Client::Antigravity)
         .unwrap();
-    assert!(!cred_path.exists());
+    assert_eq!(fs::read(&cred_path).unwrap(), initial_cred);
+    let adopted = view_a.draft.antigravity.selected().unwrap();
+    assert_eq!(adopted.account_id.as_deref(), Some("work@example.com"));
+    assert_eq!(
+        adopted.official_auth.as_deref().map(str::as_bytes),
+        Some(initial_cred.as_slice())
+    );
     assert!(!store.roots.codex.join("config.toml").exists());
     assert!(!store.roots.claude.join("settings.json").exists());
 
-    // 模拟在 Antigravity 桌面版或 agy CLI 登录账号 A；重新打开 acs 自动归属到账号 A。
+    // 模拟客户端刷新账号 A 的令牌；重新打开 acs 按邮箱更新账号 A 的快照。
     let cred_a = sample_ag_cred("Work@Example.com", "example-token-work");
     fs::write(&cred_path, &cred_a).unwrap();
     let mut session = Session::open(store.clone()).unwrap();

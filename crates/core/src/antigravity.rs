@@ -527,6 +527,7 @@ pub fn apply(
     if draft.official_accounts.is_empty() {
         return Ok(());
     }
+    adopt_unowned_credential(draft, baseline)?;
     let target = draft
         .selected()
         .context("请先添加并选择 Antigravity 官方账号")?;
@@ -544,6 +545,43 @@ pub fn apply(
         check_not_running()?;
     }
     after[ANTIGRAVITY_CREDENTIAL] = desired;
+    Ok(())
+}
+
+/// 活动凭据有效且不属于任何已保存账号时，归属到当前选中的未登录账号，
+/// 避免首次添加账号时把尚未入库的唯一登录态清空。
+fn adopt_unowned_credential(draft: &mut Antigravity, baseline: &Snapshot) -> Result<()> {
+    let Some(bytes) = &baseline[ANTIGRAVITY_CREDENTIAL] else {
+        return Ok(());
+    };
+    let cred = parse_credential(bytes)?;
+    if cred.is_null() || !valid_tokens(&cred) {
+        return Ok(());
+    }
+    let email = email_of(&cred);
+    let account_id = email.as_deref().map(str::to_ascii_lowercase);
+    let owned = draft.official_accounts.iter().any(|p| {
+        p.official_auth.as_deref().map(str::as_bytes) == Some(bytes.as_slice())
+            || (account_id.is_some() && p.account_id == account_id)
+    });
+    if owned {
+        return Ok(());
+    }
+    let selected = draft.selected_official.clone();
+    let Some(p) = draft
+        .official_accounts
+        .iter_mut()
+        .find(|p| p.id == selected && p.account_id.is_none() && p.official_auth.is_none())
+    else {
+        return Ok(());
+    };
+    p.account_id = account_id;
+    p.email = email;
+    p.official_auth = Some(
+        std::str::from_utf8(bytes)
+            .map_err(|_| anyhow::anyhow!("Antigravity 凭据不是有效 UTF-8"))?
+            .to_owned(),
+    );
     Ok(())
 }
 
@@ -660,6 +698,46 @@ mod tests {
         let after = capture(config.clone(), &snap(Some(unknown))).unwrap();
         assert_eq!(after.official_accounts.len(), 2);
         assert_eq!(after.selected_official, "bbbbbbbb");
+    }
+
+    #[test]
+    fn apply_adopts_unowned_login_into_new_account_instead_of_clearing_it() {
+        let cred = sample_cred("one@example.com", "example-secret-one");
+        let baseline = snap(Some(cred.clone()));
+        let mut draft = Antigravity {
+            official_accounts: vec![Profile {
+                id: "aaaaaaaa".into(),
+                name: Some("账号一".into()),
+                ..Default::default()
+            }],
+            selected_official: "aaaaaaaa".into(),
+            ..Default::default()
+        };
+        let mut after = baseline.clone();
+        apply(&mut after, &baseline, &mut draft, &|| Ok(())).unwrap();
+        assert_eq!(
+            after[ANTIGRAVITY_CREDENTIAL].as_deref(),
+            Some(cred.as_slice())
+        );
+        let p = &draft.official_accounts[0];
+        assert_eq!(p.account_id.as_deref(), Some("one@example.com"));
+        assert_eq!(
+            p.official_auth.as_deref().map(str::as_bytes),
+            Some(cred.as_slice())
+        );
+
+        // 已归属账号一后再新增账号二：账号一保留快照，活动凭据清空以待登录。
+        draft.official_accounts.push(Profile {
+            id: "bbbbbbbb".into(),
+            name: Some("账号二".into()),
+            ..Default::default()
+        });
+        draft.selected_official = "bbbbbbbb".into();
+        let mut after = baseline.clone();
+        apply(&mut after, &baseline, &mut draft, &|| Ok(())).unwrap();
+        assert_eq!(after[ANTIGRAVITY_CREDENTIAL], None);
+        assert!(draft.official_accounts[1].official_auth.is_none());
+        assert!(draft.official_accounts[0].official_auth.is_some());
     }
 
     #[test]
