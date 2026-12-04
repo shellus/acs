@@ -173,7 +173,9 @@ mod platform {
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use super::{decode_hex, encode_hex, KEYRING_SERVICE, KEYRING_USER};
+    use super::{
+        decode_go_keyring, decode_hex, encode_go_keyring, encode_hex, KEYRING_SERVICE, KEYRING_USER,
+    };
     use anyhow::{bail, Context, Result};
     use std::{
         io::Write,
@@ -208,12 +210,12 @@ mod platform {
         let raw = std::str::from_utf8(&output.stdout)
             .context("macOS Keychain 返回非 UTF-8 数据")?
             .trim_end_matches(['\r', '\n']);
-        if let Some(decoded) = decode_hex(raw) {
-            if decoded.starts_with(b"{") {
-                return Ok(Some(decoded));
-            }
-        }
-        Ok(Some(raw.as_bytes().to_vec()))
+        // `security -w` 遇到不可打印字节时输出十六进制，先还原为存储原文。
+        let stored = match decode_hex(raw).and_then(|b| String::from_utf8(b).ok()) {
+            Some(text) if text.starts_with('{') || text.starts_with("go-keyring-") => text,
+            _ => raw.to_owned(),
+        };
+        decode_go_keyring(&stored).map(Some)
     }
 
     pub(super) fn write(bytes: Option<&[u8]>) -> Result<()> {
@@ -252,7 +254,7 @@ mod platform {
             writeln!(
                 stdin,
                 "add-generic-password -U -s {KEYRING_SERVICE} -a {KEYRING_USER} -X {}",
-                encode_hex(bytes)
+                encode_hex(encode_go_keyring(bytes).as_bytes())
             )?;
         }
         let status = child.wait()?;
@@ -421,6 +423,35 @@ fn decode_hex(raw: &str) -> Option<Vec<u8>> {
         out.push(((hi << 4) | lo) as u8);
     }
     Some(out)
+}
+
+#[cfg(any(target_os = "macos", test))]
+const GO_KEYRING_BASE64: &str = "go-keyring-base64:";
+#[cfg(any(target_os = "macos", test))]
+const GO_KEYRING_HEX: &str = "go-keyring-encoded:";
+
+/// 解码 go-keyring 在 macOS Keychain 中的存储格式：`go-keyring-base64:` 为标准 base64，
+/// 旧版 `go-keyring-encoded:` 为十六进制，无前缀时按原文处理。
+#[cfg(any(target_os = "macos", test))]
+fn decode_go_keyring(raw: &str) -> Result<Vec<u8>> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    if let Some(body) = raw.strip_prefix(GO_KEYRING_BASE64) {
+        return STANDARD
+            .decode(body)
+            .map_err(|_| anyhow::anyhow!("Antigravity 凭据的 go-keyring base64 编码无效"));
+    }
+    if let Some(body) = raw.strip_prefix(GO_KEYRING_HEX) {
+        return decode_hex(body)
+            .ok_or_else(|| anyhow::anyhow!("Antigravity 凭据的 go-keyring 十六进制编码无效"));
+    }
+    Ok(raw.as_bytes().to_vec())
+}
+
+/// 按 go-keyring 当前写入格式编码，保证 Antigravity 与 agy 能读回 acs 恢复的凭据。
+#[cfg(any(target_os = "macos", test))]
+fn encode_go_keyring(bytes: &[u8]) -> String {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    format!("{GO_KEYRING_BASE64}{}", STANDARD.encode(bytes))
 }
 
 pub fn valid_tokens(cred: &Value) -> bool {
@@ -628,6 +659,19 @@ mod tests {
         let mut s = vec![None; TARGETS];
         s[ANTIGRAVITY_CREDENTIAL] = cred;
         s
+    }
+
+    #[test]
+    fn go_keyring_macos_encoding_roundtrips_and_accepts_legacy_formats() {
+        let payload = sample_cred("example@example.com", "example-access");
+        let encoded = encode_go_keyring(&payload);
+        assert!(encoded.starts_with("go-keyring-base64:"));
+        assert_eq!(decode_go_keyring(&encoded).unwrap(), payload);
+        let legacy = format!("go-keyring-encoded:{}", encode_hex(&payload));
+        assert_eq!(decode_go_keyring(&legacy).unwrap(), payload);
+        let plain = std::str::from_utf8(&payload).unwrap();
+        assert_eq!(decode_go_keyring(plain).unwrap(), payload);
+        assert!(decode_go_keyring("go-keyring-base64:!!").is_err());
     }
 
     #[test]
