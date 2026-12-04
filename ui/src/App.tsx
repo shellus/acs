@@ -32,7 +32,8 @@ type Confirmation = {
 type Capabilities = {
   label: string;
   icon: string;
-  profiles: boolean;
+  officialAccounts: boolean;
+  customApi: boolean;
   historyRepair: boolean;
   daemonRestart: boolean;
   downloadLinks: boolean;
@@ -40,12 +41,25 @@ type Capabilities = {
 const clone = <T,>(v: T): T => structuredClone(v);
 const same = (a: unknown, b: unknown): boolean =>
   JSON.stringify(a) === JSON.stringify(b);
+const freshId = (draft: Draft): string => {
+  const taken = new Set<string>();
+  for (const agent of ["codex", "claude"] as const) {
+    for (const p of draft[agent].library.official_accounts) taken.add(p.id);
+    for (const p of draft[agent].library.custom_providers) taken.add(p.id);
+  }
+  for (const p of draft.antigravity.official_accounts) taken.add(p.id);
+  for (;;) {
+    const id = crypto.randomUUID().replaceAll("-", "").slice(0, 8).toLowerCase();
+    if (!taken.has(id)) return id;
+  }
+};
 const CLIENTS: readonly Client[] = ["codex", "claude", "antigravity"];
 const CAPABILITIES: Record<Client, Capabilities> = {
   codex: {
     label: "Codex",
     icon: "✦",
-    profiles: true,
+    officialAccounts: true,
+    customApi: true,
     historyRepair: true,
     daemonRestart: true,
     downloadLinks: true,
@@ -53,7 +67,8 @@ const CAPABILITIES: Record<Client, Capabilities> = {
   claude: {
     label: "Claude",
     icon: "☁",
-    profiles: true,
+    officialAccounts: true,
+    customApi: true,
     historyRepair: false,
     daemonRestart: false,
     downloadLinks: true,
@@ -61,7 +76,8 @@ const CAPABILITIES: Record<Client, Capabilities> = {
   antigravity: {
     label: "Antigravity",
     icon: "◈",
-    profiles: false,
+    officialAccounts: true,
+    customApi: false,
     historyRepair: false,
     daemonRestart: false,
     downloadLinks: false,
@@ -84,7 +100,7 @@ export default function App() {
   const dirty = !!draft && !!saved && !same(draft, saved.draft);
   const closeRef = useRef<() => void>(() => {});
   const caps = CAPABILITIES[client];
-  const agent: Agent | undefined = caps.profiles ? (client as Agent) : undefined;
+  const agent: Agent | undefined = caps.customApi ? (client as Agent) : undefined;
   const perform = async (label: string, operation: () => Promise<void>) => {
     setBusy(label);
     setError("");
@@ -182,8 +198,8 @@ export default function App() {
   const profile = profiles.find((p) => p.id === id);
   const fields = active?.custom_fields[id];
   const add = (copy = false) =>
-    edit((current) => {
-      const newId = crypto.randomUUID().slice(0, 8);
+    edit((current, full) => {
+      const newId = freshId(full);
       const name = copy
         ? `${profile?.name || "未命名配置"} 副本`
         : mode === "official"
@@ -207,6 +223,33 @@ export default function App() {
               proxy_url: "",
             };
     });
+  const agAccounts = draft?.antigravity.official_accounts ?? [];
+  const agId = draft?.antigravity.selected_official ?? "";
+  const agProfile = agAccounts.find((p) => p.id === agId);
+  const addAntigravity = () =>
+    editDraft((next) => {
+      const newId = freshId(next);
+      next.antigravity.official_accounts.push({
+        id: newId,
+        name: "官方账号",
+      });
+      next.antigravity.selected_official = newId;
+    });
+  const removeAntigravity = () => {
+    if (!agProfile) return;
+    setConfirmation({
+      title: "删除这项账号？",
+      body: "删除只改变当前草稿，点击保存配置后才生效。",
+      action: "删除",
+      run: () =>
+        editDraft((next) => {
+          next.antigravity.official_accounts =
+            next.antigravity.official_accounts.filter((p) => p.id !== agId);
+          next.antigravity.selected_official =
+            next.antigravity.official_accounts[0]?.id ?? "";
+        }),
+    });
+  };
   const remove = () => {
     if (profiles.length === 1) {
       setError(
@@ -339,7 +382,7 @@ export default function App() {
                 </Button>
               ))}
             </div>
-            {caps.profiles && active ? (
+            {caps.customApi && active ? (
             <Tabs.Root
               value={mode}
               onValueChange={(value) =>
@@ -562,8 +605,81 @@ export default function App() {
             </Tabs.Root>
             ) : (
               <div className="settings">
+                <div className="profile-row">
+                  <label className="profile-select">
+                    <span>官方账号</span>
+                    <Select.Root
+                      value={agId || undefined}
+                      disabled={!agAccounts.length || !!busy}
+                      onValueChange={(value) =>
+                        editDraft((next) => {
+                          next.antigravity.selected_official = value;
+                        })
+                      }
+                    >
+                      <Select.Trigger
+                        placeholder="尚未添加账号"
+                        aria-label="选择配置"
+                      />
+                      <Select.Content>
+                        {agAccounts.map((p) => (
+                          <Select.Item key={p.id} value={p.id}>
+                            {p.name?.trim() || "未命名配置"}
+                          </Select.Item>
+                        ))}
+                      </Select.Content>
+                    </Select.Root>
+                  </label>
+                  <div className="profile-actions">
+                    <Button
+                      variant="soft"
+                      onClick={addAntigravity}
+                      disabled={!!busy}
+                    >
+                      添加
+                    </Button>
+                    <Button
+                      variant="soft"
+                      color="gray"
+                      disabled={!agProfile || !!busy}
+                      onClick={removeAntigravity}
+                    >
+                      删除
+                    </Button>
+                  </div>
+                </div>
                 <div className="form">
+                  {agProfile && (
+                    <>
+                      <Field
+                        label="配置名称"
+                        value={agProfile.name ?? ""}
+                        disabled={!!busy}
+                        onChange={(v) =>
+                          editDraft((next) => {
+                            next.antigravity.official_accounts.find(
+                              (p) => p.id === agId,
+                            )!.name = v;
+                          })
+                        }
+                      />
+                      <div className="field account-status">
+                        <span>账号状态</span>
+                        <strong>
+                          {agProfile.email ||
+                            agProfile.account_name ||
+                            "登录由客户端完成"}
+                        </strong>
+                        <p>
+                          {agProfile.official_auth
+                            ? "已保存本地凭据；桌面版与 agy CLI 共用，切换前请先完全退出两者。"
+                            : "保存后在桌面版或终端运行 agy 登录（桌面版与 agy CLI 共用凭据）。"}
+                        </p>
+                      </div>
+                    </>
+                  )}
                   <Field
+                    wide
                     label="HTTP 代理"
                     value={draft.antigravity.proxy_url}
                     placeholder="http://127.0.0.1:7890"
@@ -578,10 +694,7 @@ export default function App() {
                   <div className="field wide client-note">
                     <span>启动说明</span>
                     <p>
-                      启动时同时注入 <code>--proxy-server</code> 与代理环境变量（<code>NO_PROXY</code> 自动覆盖本机回环）。
-                    </p>
-                    <p>
-                      若 Antigravity 已在运行，请先完全退出（含托盘或后台进程）后再点“启动”，否则代理设置不会生效。
+                      启动桌面版时注入 <code>--proxy-server</code> 与代理环境变量（<code>NO_PROXY</code> 覆盖本机回环）；若 Antigravity 或 agy 已在运行，请先完全退出再切换账号或启动。
                     </p>
                   </div>
                 </div>

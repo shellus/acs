@@ -2,6 +2,8 @@ export type Mode = "official" | "custom";
 export type Agent = "codex" | "claude";
 export type Client = Agent | "antigravity";
 export interface AntigravityDraft {
+  official_accounts: Profile[];
+  selected_official: string;
   proxy_url: string;
 }
 export interface Profile {
@@ -49,7 +51,14 @@ export interface Draft {
 export interface View {
   revision: string;
   draft: Draft;
-  roots: { acs: string; codex: string; claude: string; claude_json: string; claude_desktop: string };
+  roots: {
+    acs: string;
+    codex: string;
+    claude: string;
+    claude_json: string;
+    claude_desktop: string;
+    antigravity: string;
+  };
 }
 export interface Progress {
   phase: string;

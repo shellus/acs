@@ -37,7 +37,18 @@ async function fixture(page: Page) {
       draft: {
         codex: { agent: "codex", ...structuredClone(agent) },
         claude: { agent: "claude", ...structuredClone(agent) },
-        antigravity: { proxy_url: "" },
+        antigravity: {
+          official_accounts: [
+            {
+              id: "12345678",
+              name: "example Antigravity 账号",
+              email: "example@example.com",
+              official_auth: "{\"token\":{\"access_token\":\"example\",\"refresh_token\":\"example\"}}",
+            },
+          ],
+          selected_official: "12345678",
+          proxy_url: "",
+        },
       },
       roots: {
         acs: "/example/acs",
@@ -45,6 +56,7 @@ async function fixture(page: Page) {
         claude: "/example/claude",
         claude_json: "/example/claude/.claude.json",
         claude_desktop: "/example/claude-desktop",
+        antigravity: "/example/antigravity",
       },
     };
     const win = window as unknown as Record<string, any>;
@@ -251,7 +263,7 @@ test("mode and profile edits stay drafts; history repair is explicit", async ({
   await expect(page.getByRole("status")).toContainText("已修复 2 项");
   expect(await calls(page, "save")).toBe(0);
 });
-test("Antigravity is a peer client with proxy and launch only, sharing dirty and save flow", async ({
+test("Antigravity manages official accounts, independent proxy and desktop launch without custom API", async ({
   page,
 }) => {
   await fixture(page);
@@ -263,19 +275,24 @@ test("Antigravity is a peer client with proxy and launch only, sharing dirty and
   // 不具备的能力不出现，无占位控件。
   await expect(page.getByRole("tab", { name: "官方账号", exact: true })).toHaveCount(0);
   await expect(page.getByRole("tab", { name: "自定义 API", exact: true })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "添加", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "复制", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "修复对话", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "安装客户端", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "检查更新", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "重新读取", exact: true })).toBeVisible();
   await expect(page.getByText("不影响 agy CLI")).toBeVisible();
+  await expect(page.getByText("桌面版与 agy CLI 共用")).toBeVisible();
+  await expect(page.getByLabel("配置名称", { exact: true })).toHaveValue("example Antigravity 账号");
 
-  // 编辑代理触发未保存状态，切换客户端不丢失，且阻止启动。
+  // 添加新账号、改名、编辑代理均走同一草稿与未保存检查。
+  await page.getByRole("button", { name: "添加", exact: true }).click();
+  await page.getByLabel("配置名称", { exact: true }).fill("example 备用账号");
   await page.getByLabel("HTTP 代理", { exact: true }).fill("http://127.0.0.1:7890");
   await expect(page.getByText("有未保存修改", { exact: true })).toBeVisible();
   await page.getByRole("tab", { name: "Codex", exact: true }).click();
   await expect(page.getByText("有未保存修改", { exact: true })).toBeVisible();
   await page.getByRole("tab", { name: "Antigravity", exact: true }).click();
+  await expect(page.getByLabel("配置名称", { exact: true })).toHaveValue("example 备用账号");
   await expect(page.getByLabel("HTTP 代理", { exact: true })).toHaveValue("http://127.0.0.1:7890");
   await page.getByRole("button", { name: "启动", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("未保存修改");
@@ -289,6 +306,8 @@ test("Antigravity is a peer client with proxy and launch only, sharing dirty and
     () => (window as any).calls.find((c: any) => c.command === "save").args,
   );
   expect(savedArgs.agent).toBe("antigravity");
+  expect(savedArgs.draft.antigravity.official_accounts).toHaveLength(2);
+  expect(savedArgs.draft.antigravity.official_accounts[1].name).toBe("example 备用账号");
   expect(savedArgs.draft.antigravity.proxy_url).toBe("http://127.0.0.1:7890");
   expect(savedArgs.draft.codex.library.official_proxy_url).toBe("");
 
@@ -304,13 +323,16 @@ test("Antigravity is a peer client with proxy and launch only, sharing dirty and
   );
   expect(launchArgs.agent).toBe("antigravity");
 
-  // 清空代理后可正常保存。
+  // 删除账号并清空代理后可正常保存。
+  await page.getByRole("button", { name: "删除", exact: true }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "删除", exact: true }).click();
   await page.getByLabel("HTTP 代理", { exact: true }).fill("");
   await page.getByRole("button", { name: "保存配置", exact: true }).click();
   await expect(page.getByText("配置未修改", { exact: true })).toBeVisible();
   const clearedArgs = await page.evaluate(
     () => (window as any).calls.filter((c: any) => c.command === "save").at(-1).args,
   );
+  expect(clearedArgs.draft.antigravity.official_accounts).toHaveLength(1);
   expect(clearedArgs.draft.antigravity.proxy_url).toBe("");
 });
 

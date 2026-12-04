@@ -19,6 +19,7 @@ async function open() {
     CODEX_HOME: join(fixture, 'codex'),
     CLAUDE_CONFIG_DIR: join(fixture, 'claude'),
     ACS_CLAUDE_DESKTOP_DIR: join(fixture, 'claude-desktop'),
+    ACS_ANTIGRAVITY_DIR: join(fixture, 'antigravity'),
     WEBVIEW2_USER_DATA_FOLDER: join(fixture, 'webview'),
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
   } });
@@ -35,7 +36,7 @@ async function open() {
   const page = context.pages()[0] ?? await context.waitForEvent('page');
   await page.getByRole('tab', { name: '官方账号', exact: true }).waitFor();
   const view = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('load'));
-  for (const name of ['acs', 'codex', 'claude', 'claude-desktop']) {
+  for (const name of ['acs', 'codex', 'claude', 'claude-desktop', 'antigravity']) {
     assert.equal(resolve(view.roots[name.replace('-', '_')]), join(fixture, name), `Refusing writes outside isolated ${name} fixture`);
   }
   assert.equal(resolve(view.roots.claude_json), join(fixture, 'claude', '.claude.json'));
@@ -112,13 +113,28 @@ try {
   assert.equal(JSON.parse(await readFile(join(fixture, 'claude-desktop', 'claude_desktop_config.json'), 'utf8')).deploymentMode, '3p');
   assert.equal(await readFile(join(fixture, 'codex', 'config.toml'), 'utf8'), codexConfig);
   assert.equal(await readFile(join(fixture, 'codex', 'auth.json'), 'utf8'), codexAuth);
-  // Antigravity 作为第三客户端独立保存代理，不改动 Codex 与 Claude 目标文件。
+  // Antigravity 作为第三客户端独立管理官方账号与桌面代理，不改动 Codex 与 Claude 目标文件，也不碰真实凭据管理器。
   await page.getByRole('tab', {name:'Antigravity',exact:true}).click();
   await page.getByText('配置未修改', {exact:true}).waitFor();
+  await page.getByRole('button', {name:'添加',exact:true}).click();
+  await page.getByLabel('配置名称', {exact:true}).fill('example Antigravity');
   await page.getByLabel('HTTP 代理', {exact:true}).fill('http://127.0.0.1:7890');
   await page.getByRole('button', {name:'保存配置',exact:true}).click();
   await page.getByRole('status').filter({hasText:'已保存'}).waitFor();
-  assert.equal(JSON.parse(await readFile(join(fixture, 'acs', 'profiles.json'), 'utf8')).antigravity.proxy_url, 'http://127.0.0.1:7890');
+  const savedProfiles = JSON.parse(await readFile(join(fixture, 'acs', 'profiles.json'), 'utf8'));
+  assert.equal(savedProfiles.antigravity.proxy_url, 'http://127.0.0.1:7890');
+  assert.equal(savedProfiles.antigravity.official_accounts.length, 1);
+  assert.equal(savedProfiles.antigravity.official_accounts[0].name, 'example Antigravity');
+  // 模拟外部登录写入隔离目录的 credential.json，重新读取后自动归属到该账号。
+  await mkdir(join(fixture, 'antigravity'), {recursive: true});
+  await writeFile(join(fixture, 'antigravity', 'credential.json'), JSON.stringify({
+    token: { access_token: 'example-ag-access', token_type: 'Bearer', refresh_token: 'example-ag-refresh', expiry: '2026-12-04T12:00:00Z', expires_in: 3599 },
+    auth_method: 'consumer',
+    id_token_email: 'example-ag@example.com',
+    writer_id: 'vnd_example',
+  }));
+  await page.getByRole('button', {name:'重新读取',exact:true}).click();
+  await page.getByText('example-ag@example.com', {exact:true}).waitFor();
   assert.equal(await readFile(join(fixture, 'codex', 'config.toml'), 'utf8'), codexConfig);
   assert.equal(await readFile(join(fixture, 'codex', 'auth.json'), 'utf8'), codexAuth);
   assert.deepEqual(JSON.parse(await readFile(join(fixture, 'claude', 'settings.json'), 'utf8')), claudeSettings);
