@@ -139,4 +139,5 @@ Windows 常规测试验证参数转义、环境传递、父环境不变和目标
 - 窗口打开后的 OAuth 刷新会触发外部变更阻止，需重新读取。
 - Windows 商店包回退依赖系统 Windows PowerShell 与 Appx 模块；系统策略禁止辅助进程或包激活时明确报错。
 - macOS 真实 Codex 启动、联网、菜单和多显示器仍需对应机器实测；无发布凭据时不声称完成 Apple 签名/公证。
-- Antigravity 凭据存储的 macOS Keychain（`service="gemini"`, `account="antigravity"`）与 Linux `secret-tool` 后端依据 `zalando/go-keyring` 协议实现，尚未在真实 macOS / Linux Antigravity 实例上端到端实测；无 D-Bus 桌面密钥环的纯终端 Linux 服务器上 `agy` 自身可能使用内部文件回退存储，acs 当前不直接读写该未公开回退文件（可通过 `ACS_ANTIGRAVITY_DIR` 隔离测试）。
+- Antigravity 凭据的 Windows 凭据管理器与 macOS Keychain（`go-keyring-base64` 编码）后端已在真机完成首次归属、新增清空、切回逐字节恢复的实测；Linux `secret-tool` 后端按 `zalando/go-keyring` 协议实现，尚未在真实 Linux Antigravity 实例上端到端实测；无 D-Bus 桌面密钥环的纯终端 Linux 服务器上 `agy` 自身可能使用内部文件回退存储，acs 当前不支持该回退文件。
+- 待修复：Claude 官方账号库为空时，已登录 Claude Code 的现有凭据在首次新增官方账号并保存后会被删除且不入库（隔离复现：存在 `.credentials.json` 与 `oauthAccount` 时 `acs add claude official` 后凭据被清空、账号显示未登录）。应与 Antigravity 一致，把未归属任何账号的有效登录归属到新选中的未登录账号；Codex 官方账号是否存在同类问题待核实。
