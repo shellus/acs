@@ -141,3 +141,4 @@ Windows 常规测试验证参数转义、环境传递、父环境不变和目标
 - macOS 真实 Codex 启动、联网、菜单和多显示器仍需对应机器实测；无发布凭据时不声称完成 Apple 签名/公证。
 - Antigravity 凭据的 Windows 凭据管理器、macOS Keychain（`go-keyring-base64` 编码）与 Linux 回退文件后端已在真机完成首次归属、新增清空、切回逐字节恢复的实测；Linux `secret-tool` 后端按 `zalando/go-keyring` 协议实现，尚未在启用桌面密钥环的 Linux 上端到端实测。
 - 待修复：Claude 官方账号库为空时，已登录 Claude Code 的现有凭据在首次新增官方账号并保存后会被删除且不入库（隔离复现：存在 `.credentials.json` 与 `oauthAccount` 时 `acs add claude official` 后凭据被清空、账号显示未登录）。应与 Antigravity 一致，把未归属任何账号的有效登录归属到新选中的未登录账号；Codex 官方账号是否存在同类问题待核实。
+- 待修复：`acs-core` 全量并行测试在 Windows 上偶发 `oauth::tests::logging_into_same_account_keeps_the_explicit_target_selected_on_reopen` 失败并使 `changes_during_exchange_and_save_failures_do_not_commit_tokens` 挂起（单独运行 `oauth::tests` 连续通过）；疑为本地 token 测试服务端在并行负载下的连接或超时竞态，需为测试服务端的 accept/读写设置超时并排查端口复用。
