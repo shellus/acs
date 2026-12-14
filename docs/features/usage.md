@@ -191,4 +191,12 @@ acs import-custom /private/example-custom.json
 
 Windows 便携 ZIP 只包含 `acs-gui.exe`，需要 WebView2；NSIS 安装包可处理缺失运行时。CLI 为独立的 `acs.exe`。macOS 使用 `.app` 压缩包，未配置 Apple 发布证书时未经 Developer ID 签名和公证，构建成功不代表无提示分发。
 
+macOS 通过浏览器下载（带 `com.apple.quarantine` 扩展属性）后首次运行，系统会以“无法验证开发者”拦截 GUI 和 CLI（并非文件损坏）。在终端运行 CLI 时会停在等待系统弹窗响应的状态，表现为看似卡死。放行方式：若拦截弹窗已打开，先关闭弹窗（弹窗开启期间清除属性无效），再执行：
+
+```sh
+xattr -dr com.apple.quarantine <acs.app 或 acs 路径>
+```
+
+完成后重新运行。也可按 macOS 标准的“系统设置 → 隐私与安全性 → 仍要打开”流程放行。
+
 Windows 自动发现当前用户最高版本 `OpenAI.Codex` 包；Claude 查找 `Claude` MSIX 包，其次是旧安装器的 `%LOCALAPPDATA%\AnthropicClaude\claude.exe`；Antigravity 查找 `%LOCALAPPDATA%\Programs\antigravity\Antigravity.exe`（其次 `%ProgramFiles%\Antigravity\Antigravity.exe`）。macOS 对 Codex 优先查找系统和用户 Applications 中的 `ChatGPT.app`、`Codex.app`，再有限深度搜索这些目录中的改名应用，最后通过 Spotlight 查找其他安装位置；每个候选都要求 bundle ID 为 `com.openai.codex`，并从 `CFBundleExecutable` 读取可执行文件名，检查文件和执行权限；关闭 Spotlight 时非标准安装位置可能无法自动发现，CLI 可用 `--executable` 指定路径。macOS 对 Claude 和 Antigravity 仍在 `/Applications` 和用户 Applications 目录查找 `Claude.app` 或 `Antigravity.app`。Linux 不自动查找 Antigravity 桌面客户端，需要时可用 `--executable` 指定路径。客户端缺失或启动失败时留在设置页；Codex 的安装入口在 Windows 打开 Microsoft Store，Claude 打开对应平台的官方安装包下载地址，“检查更新”打开 claude.com/download，Antigravity 不提供安装或更新入口。macOS“检查更新”是下载入口，不声称执行了更新检查。

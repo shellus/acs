@@ -58,6 +58,8 @@ irm https://raw.githubusercontent.com/shellus/acs/main/scripts/install.ps1 | iex
 
 脚本校验发布产物的 SHA-256，默认安装到 Linux `~/.local/bin/acs` 或 Windows `~/bin/acs.exe`；安装目录需在 PATH 中。CLI 与 GUI 独立分发，自更新只更新 CLI。
 
+macOS 从浏览器下载的 `.app` 或 CLI 未经 Apple Developer ID 签名和公证，首次运行会被系统以“无法验证开发者”拦截（终端运行 CLI 会停在等待弹窗响应的状态，看似卡死）。先关闭已打开的拦截弹窗，再执行 `xattr -dr com.apple.quarantine <acs.app 或 acs 路径>` 放行；详见[分发与平台启动](docs/features/usage.md#分发与平台启动)。
+
 ```sh
 acs env source set https://example.com/agent-env.git --branch main
 acs env configure --profile default --agents codex,claude

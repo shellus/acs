@@ -114,6 +114,7 @@ LoginRoute 使用 reqwest 同一 hyper-util Matcher 解析并冻结默认传输�
 - 自定义迁移：官方令牌不导出、未知字段保留、本机 Antigravity 账号与代理保留、活动目标原字节不变、相同配置选中、不同配置独立保留、重复导入幂等、错误输入不落盘。
 - Web 界面：三客户端草稿独立、Antigravity 官方账号管理与按能力隐藏未支持控件、失败与重试、三个关闭入口、修复确认、浅深色、默认与最小窗口和大文本。
 - Windows 正式 GUI：隔离 fixture（含 `ACS_ANTIGRAVITY_DIR`）、实际 IPC、三客户端保存与外部冲突、Antigravity 账号新增保存与重新读取归属、取消关闭和 Esc、退出记住窗口几何与再次打开按记住尺寸还原；脚本不进入正式二进制。
+- macOS 真机实测（Apple Silicon，macOS 26.4.1，v3.5.0）：浏览器下载带 `com.apple.quarantine` 的未公证 GUI/CLI 首次运行均触发“无法验证开发者”拦截（非“已损坏”，CLI 停在等待弹窗响应）；先关闭弹窗再执行 `xattr -dr com.apple.quarantine <路径>` 已在 CLI 副本实测放行有效。`acs self update` 3.4.0 → 3.5.0 成功且配置不变；通用 GUI 可打开窗口；CLI 可发现并真实启动官方 `ChatGPT.app`（`com.openai.codex`），改名或放至 `~/Applications` 亦可发现；`x86_64` 切片在 Rosetta 下的 CLI 与 GUI 均可运行。
 
 CI 在三个系统运行核心/CLI 回归，构建 Windows/macOS GUI。构建和 fixture 测试不等同于真实账号联网或真实客户端启动验证。
 
@@ -138,7 +139,7 @@ Windows 常规测试验证参数转义、环境传递、父环境不变和目标
 - rollout 扫描流式处理，但替换/冲突核对阶段仍读取完整文件；极大文件峰值内存待评估。
 - 窗口打开后的 OAuth 刷新会触发外部变更阻止，需重新读取。
 - Windows 商店包回退依赖系统 Windows PowerShell 与 Appx 模块；系统策略禁止辅助进程或包激活时明确报错。
-- macOS 真实 Codex 启动、联网、菜单和多显示器仍需对应机器实测；无发布凭据时不声称完成 Apple 签名/公证。
+- macOS 仍需实测的范围：Intel 实机、GUI 内启动按钮点击、GUI 页面画面、登录后的联网使用、菜单和多显示器，以及“系统设置 → 隐私与安全性 → 仍要打开”完整放行流程；无发布凭据时不声称完成 Apple 签名/公证。
 - Antigravity 凭据的 Windows 凭据管理器、macOS Keychain（`go-keyring-base64` 编码）与 Linux 回退文件后端已在真机完成首次归属、新增清空、切回逐字节恢复的实测；Linux `secret-tool` 后端按 `zalando/go-keyring` 协议实现，尚未在启用桌面密钥环的 Linux 上端到端实测。
 - 待修复：Claude 官方账号库为空时，已登录 Claude Code 的现有凭据在首次新增官方账号并保存后会被删除且不入库（隔离复现：存在 `.credentials.json` 与 `oauthAccount` 时 `acs add claude official` 后凭据被清空、账号显示未登录）。应与 Antigravity 一致，把未归属任何账号的有效登录归属到新选中的未登录账号；Codex 官方账号是否存在同类问题待核实。
 - 待修复：`acs-core` 全量并行测试在 Windows 上偶发 `oauth::tests::logging_into_same_account_keeps_the_explicit_target_selected_on_reopen` 失败并使 `changes_during_exchange_and_save_failures_do_not_commit_tokens` 挂起（单独运行 `oauth::tests` 连续通过）；疑为本地 token 测试服务端在并行负载下的连接或超时竞态，需为测试服务端的 accept/读写设置超时并排查端口复用。
