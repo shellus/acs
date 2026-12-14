@@ -352,5 +352,30 @@ mod tests {
         b[56..58].copy_from_slice(&1u16.to_le_bytes());
         b[64..68].copy_from_slice(&3u32.to_le_bytes());
         assert!(validate_binary(&b, "linux", "x86_64").is_err());
+
+        assert_eq!(
+            asset_name("macos", "aarch64").unwrap(),
+            "acs-cli-macos-arm64"
+        );
+        assert_eq!(
+            asset_name("macos", "x86_64").unwrap(),
+            "acs-cli-macos-x86_64"
+        );
+        let mut mac_arm64 = vec![0; 16];
+        mac_arm64[..4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
+        mac_arm64[4..8].copy_from_slice(&0x0100000cu32.to_le_bytes());
+        validate_binary(&mac_arm64, "macos", "aarch64").unwrap();
+        assert!(validate_binary(&mac_arm64, "macos", "x86_64").is_err());
+
+        let mut mac_x64 = vec![0; 16];
+        mac_x64[..4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
+        mac_x64[4..8].copy_from_slice(&0x01000007u32.to_le_bytes());
+        validate_binary(&mac_x64, "macos", "x86_64").unwrap();
+        assert!(validate_binary(&mac_x64, "macos", "aarch64").is_err());
+
+        let mut fat = vec![0; 16];
+        fat[..4].copy_from_slice(&[0xca, 0xfe, 0xba, 0xbe]);
+        assert!(validate_binary(&fat, "macos", "aarch64").is_err());
+        assert!(validate_binary(&fat, "macos", "x86_64").is_err());
     }
 }

@@ -49,9 +49,9 @@ irm https://raw.githubusercontent.com/shellus/acs/main/scripts/install.ps1 | iex
 | Windows x64 | acs-cli-windows-x64.exe | 同名追加 .sha256 |
 | Linux x64 静态 musl | acs-cli-linux-x64-musl | 同名追加 .sha256 |
 | macOS Apple Silicon | acs-cli-macos-arm64 | 同名追加 .sha256 |
-| macOS Intel（构建时） | acs-cli-macos-x86_64 | 同名追加 .sha256 |
+| macOS Intel | acs-cli-macos-x86_64 | 同名追加 .sha256 |
 
-工作流保留版本化归档，并为每个 CLI 资产生成标准 SHA-256 条目。Linux 仍使用 x86_64-unknown-linux-musl 构建，额外检查不存在 ELF 动态解释器。校验文件与 payload 必须一起发布；仅修改工作流不会补齐既有 Release 的资产。
+工作流保留版本化归档（macOS GUI 与 CLI 归档为 Intel / Apple Silicon 通用产物，自更新原始 CLI 仍按架构分别发布 `acs-cli-macos-arm64` 与 `acs-cli-macos-x86_64` 以兼容既有客户端的 Mach-O 单架构校验），并为每个 CLI 资产生成标准 SHA-256 条目。Linux 仍使用 x86_64-unknown-linux-musl 构建，额外检查不存在 ELF 动态解释器。校验文件与 payload 必须一起发布；仅修改工作流不会补齐既有 Release 的资产。
 
 ## 自更新
 
