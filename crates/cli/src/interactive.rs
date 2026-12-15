@@ -546,7 +546,37 @@ impl App {
         self.message = "已保存配置；未启动客户端".into();
         if let Some(id) = created_official {
             self.filter.clear();
-            if self.client.capabilities().oauth_login {
+            let adopted = match self.client.as_agent() {
+                Some(agent) => self
+                    .session
+                    .original
+                    .agent(agent)
+                    .library
+                    .official_accounts
+                    .iter()
+                    .find(|p| p.id == id),
+                None => self
+                    .session
+                    .original
+                    .antigravity
+                    .official_accounts
+                    .iter()
+                    .find(|p| p.id == id),
+            }
+            .filter(|p| p.official_auth.is_some())
+            .map(|p| p.email.clone().or_else(|| p.account_id.clone()));
+            if let Some(who) = adopted {
+                self.message = match who {
+                    Some(who) => format!(
+                        "已保存{}官方账号，并将当前登录 {who} 归属到该账号",
+                        self.client.label()
+                    ),
+                    None => format!(
+                        "已保存{}官方账号，并将当前登录归属到该账号",
+                        self.client.label()
+                    ),
+                };
+            } else if self.client.capabilities().oauth_login {
                 self.ask_login(id);
             } else if self.client == Client::Antigravity {
                 self.message =

@@ -208,11 +208,52 @@ fn capture_official(
     Ok(())
 }
 
+/// 活动凭据有效且不属于任何已保存账号时，归属到当前选中的未登录账号，
+/// 避免首次添加账号时把尚未入库的唯一登录态清空。
+fn adopt_unowned_credential(library: &mut Library, baseline: &Snapshot) -> Result<()> {
+    let credentials = json(&baseline[CLAUDE_CREDENTIALS], ".credentials.json")?;
+    if !valid_tokens(&credentials) {
+        return Ok(());
+    }
+    let account = match &baseline[CLAUDE_ACCOUNT] {
+        Some(bytes) => {
+            serde_json::from_slice(bytes).context(".claude.json 的 oauthAccount 无效")?
+        }
+        None => Value::Null,
+    };
+    let account_id = account["accountUuid"].as_str();
+    let snapshot =
+        serde_json::to_string(&jsonv!({"credentials": credentials, "account": account}))?;
+    let owned = library.official_accounts.iter().any(|p| {
+        p.official_auth.as_deref() == Some(snapshot.as_str())
+            || (account_id.is_some() && p.account_id.as_deref() == account_id)
+    });
+    if owned {
+        return Ok(());
+    }
+    let selected = library.selected_official.clone();
+    let Some(p) = library
+        .official_accounts
+        .iter_mut()
+        .find(|p| p.id == selected && p.account_id.is_none() && p.official_auth.is_none())
+    else {
+        return Ok(());
+    };
+    p.account_id = account_id.map(str::to_owned);
+    p.email = account["emailAddress"].as_str().map(str::to_owned);
+    p.account_name = account["displayName"].as_str().map(str::to_owned);
+    p.official_auth = Some(snapshot);
+    Ok(())
+}
+
 pub fn apply(after: &mut Snapshot, baseline: &Snapshot, draft: &mut AgentDraft) -> Result<()> {
     if draft.library.official_accounts.is_empty() && draft.library.custom_providers.is_empty() {
         return Ok(());
     }
     let mut settings = json(&baseline[CLAUDE_SETTINGS], "settings.json")?;
+    if draft.mode == Mode::Official {
+        adopt_unowned_credential(&mut draft.library, baseline)?;
+    }
     let target = draft.resolve()?;
     if draft.mode == Mode::Official {
         let saved = match &target.official_auth {

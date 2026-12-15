@@ -930,3 +930,107 @@ fn antigravity_cli_supports_proxy_listing_and_desktop_run_and_rejects_unsupporte
         assert_eq!(acs(dir.path(), &args).status.code(), Some(2), "{args:?}");
     }
 }
+
+#[test]
+fn add_first_official_account_adopts_existing_claude_and_codex_login() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude_dir = dir.path().join("claude");
+    let codex_dir = dir.path().join("codex");
+    fs::create_dir_all(&claude_dir).unwrap();
+    fs::create_dir_all(&codex_dir).unwrap();
+
+    let claude_creds = serde_json::json!({
+        "claudeAiOauth": {
+            "accessToken": "example-cli-claude-access",
+            "refreshToken": "example-cli-claude-refresh"
+        }
+    });
+    fs::write(
+        claude_dir.join(".credentials.json"),
+        serde_json::to_vec_pretty(&claude_creds).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("claude.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "oauthAccount": {
+                "accountUuid": "00000000-0000-4000-8000-000000000009",
+                "emailAddress": "claude-one@example.com",
+                "displayName": "Example Claude"
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // 合成 JWT payload: {"email":"codex-one@example.com","name":"Example Codex"}
+    // base64url({"email":"codex-one@example.com","name":"Example Codex"})
+    let codex_id_token =
+        "eyJhbGciOiJub25lIn0.eyJlbWFpbCI6ImNvZGV4LW9uZUBleGFtcGxlLmNvbSIsIm5hbWUiOiJFeGFtcGxlIENvZGV4In0.sig";
+    fs::write(
+        codex_dir.join("auth.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "auth_mode": "chatgpt",
+            "tokens": {
+                "access_token": "example-cli-codex-access",
+                "refresh_token": "example-cli-codex-refresh",
+                "account_id": "acct_example_cli_1",
+                "id_token": codex_id_token
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // Claude 首次新增官方账号：归属现有登录且不删除 .credentials.json。
+    let out = acs(dir.path(), &["add", "claude", "official", "Claude主号"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("已将当前登录 claude-one@example.com 归属到该账号"),
+        "{stderr}"
+    );
+    assert!(claude_dir.join(".credentials.json").exists());
+    let ls_claude =
+        String::from_utf8_lossy(&ok(dir.path(), &["ls", "--agent", "claude"])).into_owned();
+    assert!(
+        ls_claude.contains("Claude主号") && ls_claude.contains("claude-one@example.com"),
+        "{ls_claude}"
+    );
+
+    // Claude 再次新增官方账号：清空活动凭据以待新登录。
+    ok(dir.path(), &["add", "claude", "official", "Claude副号"]);
+    assert!(!claude_dir.join(".credentials.json").exists());
+    ok(dir.path(), &["--agent", "claude", "use", "Claude主号"]);
+    assert!(claude_dir.join(".credentials.json").exists());
+
+    // Codex 首次新增官方账号：归属现有登录且不删除 auth.json。
+    let out = acs(dir.path(), &["add", "codex", "official", "Codex主号"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("已将当前登录 codex-one@example.com 归属到该账号"),
+        "{stderr}"
+    );
+    assert!(codex_dir.join("auth.json").exists());
+    let ls_codex =
+        String::from_utf8_lossy(&ok(dir.path(), &["ls", "--agent", "codex"])).into_owned();
+    assert!(
+        ls_codex.contains("Codex主号") && ls_codex.contains("codex-one@example.com"),
+        "{ls_codex}"
+    );
+
+    // Codex 再次新增官方账号：清空 auth.json 以待新登录，切回主号恢复。
+    ok(dir.path(), &["add", "codex", "official", "Codex副号"]);
+    assert!(!codex_dir.join("auth.json").exists());
+    ok(dir.path(), &["--agent", "codex", "use", "Codex主号"]);
+    assert!(codex_dir.join("auth.json").exists());
+}

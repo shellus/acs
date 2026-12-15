@@ -556,19 +556,31 @@ fn execute(store: Store, action: Action, selected: Option<ClientArg>) -> Result<
             let id = prepare_add(&mut draft, client, mode, &name, copy.as_deref(), &fields)?;
             save(&mut session, &revision, &draft, client)?;
             eprintln!("配置 ID：{id}");
-            if client == Client::Antigravity {
-                let adopted = session
-                    .original
-                    .antigravity
-                    .official_accounts
-                    .iter()
-                    .find(|p| p.id == id)
-                    .and_then(|p| p.email.clone());
+            if mode == Mode::Official {
+                let adopted = match client.as_agent() {
+                    Some(agent) => session
+                        .original
+                        .agent(agent)
+                        .library
+                        .official_accounts
+                        .iter()
+                        .find(|p| p.id == id),
+                    None => session
+                        .original
+                        .antigravity
+                        .official_accounts
+                        .iter()
+                        .find(|p| p.id == id),
+                }
+                .filter(|p| p.official_auth.is_some())
+                .map(|p| p.email.clone().or_else(|| p.account_id.clone()));
                 match adopted {
-                    Some(email) => eprintln!("已将当前登录 {email} 归属到该账号"),
-                    None => eprintln!(
+                    Some(Some(who)) => eprintln!("已将当前登录 {who} 归属到该账号"),
+                    Some(None) => eprintln!("已将当前登录归属到该账号"),
+                    None if client == Client::Antigravity => eprintln!(
                         "请在 Antigravity 桌面版或终端运行 agy 登录（桌面版与 agy CLI 共用同一份凭据）；登录后 acs 会自动归属到该账号"
                     ),
+                    None => {}
                 }
             }
             Ok(())

@@ -1459,3 +1459,282 @@ fn antigravity_guard_external_change_rollback_and_global_id_uniqueness() {
     let err = session.save(&session.view().revision, &dup).err().unwrap();
     assert!(err.to_string().contains("重复"), "{err:#}");
 }
+
+#[test]
+fn claude_first_official_account_adopts_unowned_login_instead_of_clearing() {
+    let (_dir, store) = fixture();
+    let creds = json!({
+        "claudeAiOauth": {
+            "accessToken": "example-claude-access",
+            "refreshToken": "example-claude-refresh",
+            "expiresAt": 4102444800000_i64
+        }
+    });
+    let account = json!({
+        "accountUuid": "00000000-0000-4000-8000-000000000001",
+        "emailAddress": "claude-one@example.com",
+        "displayName": "Example Claude"
+    });
+    fs::write(
+        store.roots.claude.join(".credentials.json"),
+        serde_json::to_vec_pretty(&creds).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        &store.roots.claude_json,
+        serde_json::to_vec_pretty(&json!({
+            "oauthAccount": account,
+            "theme": "dark"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // 首次新增 Claude 官方账号并保存：已有未入库登录归属到新账号，不清空凭据且保留 .claude.json 其他字段。
+    let mut session = Session::open(store.clone()).unwrap();
+    assert!(session.original.claude.library.official_accounts.is_empty());
+    let mut draft = session.original.clone();
+    draft.claude.mode = Mode::Official;
+    let id1 = draft
+        .claude
+        .add(Mode::Official, "Claude主号", None)
+        .unwrap();
+    let view = session
+        .save_client(&session.view().revision, &draft, Client::Claude)
+        .unwrap();
+    let p1 = view.draft.claude.library.selected(Mode::Official).unwrap();
+    assert_eq!(p1.id, id1);
+    assert_eq!(
+        p1.account_id.as_deref(),
+        Some("00000000-0000-4000-8000-000000000001")
+    );
+    assert_eq!(p1.email.as_deref(), Some("claude-one@example.com"));
+    assert_eq!(p1.account_name.as_deref(), Some("Example Claude"));
+    assert!(p1.official_auth.is_some());
+
+    let disk_creds: Value =
+        serde_json::from_slice(&fs::read(store.roots.claude.join(".credentials.json")).unwrap())
+            .unwrap();
+    assert_eq!(disk_creds, creds);
+    let disk_claude_json: Value =
+        serde_json::from_slice(&fs::read(&store.roots.claude_json).unwrap()).unwrap();
+    assert_eq!(disk_claude_json["oauthAccount"], account);
+    assert_eq!(disk_claude_json["theme"], "dark");
+
+    // 重新打开仍识别为已登录并归属账号一。
+    let mut session = Session::open(store.clone()).unwrap();
+    assert_eq!(
+        session
+            .original
+            .claude
+            .library
+            .selected(Mode::Official)
+            .unwrap()
+            .email
+            .as_deref(),
+        Some("claude-one@example.com")
+    );
+
+    // 新增第二个 Claude 官方账号：账号一已归属当前登录，因此清空活动凭据以待新账号登录，账号一保留快照。
+    let mut draft2 = session.original.clone();
+    draft2.claude.mode = Mode::Official;
+    let id2 = draft2
+        .claude
+        .add(Mode::Official, "Claude副号", None)
+        .unwrap();
+    let view2 = session
+        .save_client(&session.view().revision, &draft2, Client::Claude)
+        .unwrap();
+    assert!(!store.roots.claude.join(".credentials.json").exists());
+    let disk_claude_json: Value =
+        serde_json::from_slice(&fs::read(&store.roots.claude_json).unwrap()).unwrap();
+    assert!(disk_claude_json.get("oauthAccount").is_none());
+    assert_eq!(disk_claude_json["theme"], "dark");
+    assert!(view2
+        .draft
+        .claude
+        .library
+        .official_accounts
+        .iter()
+        .find(|p| p.id == id2)
+        .unwrap()
+        .official_auth
+        .is_none());
+    assert!(view2
+        .draft
+        .claude
+        .library
+        .official_accounts
+        .iter()
+        .find(|p| p.id == id1)
+        .unwrap()
+        .official_auth
+        .is_some());
+
+    // 切回账号一并保存：恢复 .credentials.json 与 oauthAccount。
+    let mut switch = view2.draft.clone();
+    switch.claude.library.selected_official = id1;
+    session
+        .save_client(&view2.revision, &switch, Client::Claude)
+        .unwrap();
+    let restored_creds: Value =
+        serde_json::from_slice(&fs::read(store.roots.claude.join(".credentials.json")).unwrap())
+            .unwrap();
+    assert_eq!(restored_creds, creds);
+    let restored_json: Value =
+        serde_json::from_slice(&fs::read(&store.roots.claude_json).unwrap()).unwrap();
+    assert_eq!(restored_json["oauthAccount"], account);
+}
+
+#[test]
+fn claude_first_official_account_adopts_credentials_without_oauth_account() {
+    let (_dir, store) = fixture();
+    let creds = json!({
+        "claudeAiOauth": {
+            "accessToken": "example-claude-access-no-acct",
+            "refreshToken": "example-claude-refresh-no-acct"
+        }
+    });
+    fs::write(
+        store.roots.claude.join(".credentials.json"),
+        serde_json::to_vec_pretty(&creds).unwrap(),
+    )
+    .unwrap();
+
+    let mut session = Session::open(store.clone()).unwrap();
+    let mut draft = session.original.clone();
+    draft.claude.mode = Mode::Official;
+    let id1 = draft.claude.add(Mode::Official, "账号一", None).unwrap();
+    let view = session
+        .save_client(&session.view().revision, &draft, Client::Claude)
+        .unwrap();
+    let p1 = view
+        .draft
+        .claude
+        .library
+        .official_accounts
+        .iter()
+        .find(|p| p.id == id1)
+        .unwrap();
+    assert!(p1.account_id.is_none());
+    assert!(p1.official_auth.is_some());
+    assert!(store.roots.claude.join(".credentials.json").exists());
+
+    // 无 accountUuid 时再新增账号二：凭据已由账号一快照持有，不再被账号二夺走。
+    let mut draft2 = view.draft.clone();
+    let id2 = draft2.claude.add(Mode::Official, "账号二", None).unwrap();
+    let view2 = session
+        .save_client(&view.revision, &draft2, Client::Claude)
+        .unwrap();
+    assert!(!store.roots.claude.join(".credentials.json").exists());
+    assert!(view2
+        .draft
+        .claude
+        .library
+        .official_accounts
+        .iter()
+        .find(|p| p.id == id2)
+        .unwrap()
+        .official_auth
+        .is_none());
+}
+
+#[test]
+fn codex_first_official_account_adopts_unowned_login_instead_of_clearing() {
+    let (_dir, store) = fixture();
+    // 合成 JWT payload: {"email":"codex-one@example.com","name":"Example Codex"}
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    let payload =
+        URL_SAFE_NO_PAD.encode(r#"{"email":"codex-one@example.com","name":"Example Codex"}"#);
+    let id_token = format!("eyJhbGciOiJub25lIn0.{payload}.sig");
+    let creds = json!({
+        "auth_mode": "chatgpt",
+        "tokens": {
+            "access_token": "example-codex-access",
+            "refresh_token": "example-codex-refresh",
+            "account_id": "acct_example_codex_1",
+            "id_token": id_token
+        }
+    });
+    fs::write(
+        store.roots.codex.join("auth.json"),
+        serde_json::to_vec_pretty(&creds).unwrap(),
+    )
+    .unwrap();
+
+    // 首次新增 Codex 官方账号并保存：已有未入库登录归属到新账号，不删除 auth.json。
+    let mut session = Session::open(store.clone()).unwrap();
+    assert!(session.original.codex.library.official_accounts.is_empty());
+    let mut draft = session.original.clone();
+    draft.codex.mode = Mode::Official;
+    let id1 = draft.codex.add(Mode::Official, "Codex主号", None).unwrap();
+    let view = session
+        .save_client(&session.view().revision, &draft, Client::Codex)
+        .unwrap();
+    let p1 = view.draft.codex.library.selected(Mode::Official).unwrap();
+    assert_eq!(p1.id, id1);
+    assert_eq!(p1.account_id.as_deref(), Some("acct_example_codex_1"));
+    assert_eq!(p1.email.as_deref(), Some("codex-one@example.com"));
+    assert_eq!(p1.account_name.as_deref(), Some("Example Codex"));
+    assert!(p1.official_auth.is_some());
+
+    let disk_auth: Value =
+        serde_json::from_slice(&fs::read(store.roots.codex.join("auth.json")).unwrap()).unwrap();
+    assert_eq!(disk_auth["auth_mode"], "chatgpt");
+    assert_eq!(disk_auth["tokens"]["access_token"], "example-codex-access");
+    assert_eq!(disk_auth["tokens"]["account_id"], "acct_example_codex_1");
+
+    // 重新打开仍识别为已登录并归属账号一。
+    let mut session = Session::open(store.clone()).unwrap();
+    assert_eq!(
+        session
+            .original
+            .codex
+            .library
+            .selected(Mode::Official)
+            .unwrap()
+            .email
+            .as_deref(),
+        Some("codex-one@example.com")
+    );
+
+    // 新增第二个 Codex 官方账号：账号一已归属当前登录，清空 auth.json 以待新账号登录，账号一保留快照。
+    let mut draft2 = session.original.clone();
+    draft2.codex.mode = Mode::Official;
+    let id2 = draft2.codex.add(Mode::Official, "Codex副号", None).unwrap();
+    let view2 = session
+        .save_client(&session.view().revision, &draft2, Client::Codex)
+        .unwrap();
+    assert!(!store.roots.codex.join("auth.json").exists());
+    assert!(view2
+        .draft
+        .codex
+        .library
+        .official_accounts
+        .iter()
+        .find(|p| p.id == id2)
+        .unwrap()
+        .official_auth
+        .is_none());
+    assert!(view2
+        .draft
+        .codex
+        .library
+        .official_accounts
+        .iter()
+        .find(|p| p.id == id1)
+        .unwrap()
+        .official_auth
+        .is_some());
+
+    // 切回账号一并保存：恢复 auth.json。
+    let mut switch = view2.draft.clone();
+    switch.codex.library.selected_official = id1;
+    session
+        .save_client(&view2.revision, &switch, Client::Codex)
+        .unwrap();
+    let restored: Value =
+        serde_json::from_slice(&fs::read(store.roots.codex.join("auth.json")).unwrap()).unwrap();
+    assert_eq!(restored["tokens"]["access_token"], "example-codex-access");
+    assert_eq!(restored["tokens"]["account_id"], "acct_example_codex_1");
+}

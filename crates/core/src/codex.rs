@@ -166,6 +166,15 @@ pub fn capture(mut library: Library, baseline: &Snapshot) -> Result<AgentDraft> 
     }
     AgentDraft::new(Agent::Codex, active, library)
 }
+fn id_token_claims(credentials: &Value) -> Value {
+    credentials["tokens"]["id_token"]
+        .as_str()
+        .and_then(|s| s.split('.').nth(1))
+        .and_then(|s| URL_SAFE_NO_PAD.decode(s.trim_end_matches('=')).ok())
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .unwrap_or(Value::Null)
+}
+
 fn capture_official(library: &mut Library, doc: &DocumentMut, credentials: &Value) -> Result<()> {
     if mode(doc) == Mode::Official {
         library.official_model = doc.get("model").and_then(Item::as_str).map(str::to_owned);
@@ -195,12 +204,7 @@ fn capture_official(library: &mut Library, doc: &DocumentMut, credentials: &Valu
         return Ok(());
     }
     let account_id = credentials["tokens"]["account_id"].as_str().unwrap();
-    let claims = credentials["tokens"]["id_token"]
-        .as_str()
-        .and_then(|s| s.split('.').nth(1))
-        .and_then(|s| URL_SAFE_NO_PAD.decode(s.trim_end_matches('=')).ok())
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .unwrap_or(Value::Null);
+    let claims = id_token_claims(credentials);
     let index = library
         .official_accounts
         .iter()
@@ -229,6 +233,38 @@ fn capture_official(library: &mut Library, doc: &DocumentMut, credentials: &Valu
     Ok(())
 }
 
+/// 活动凭据有效且不属于任何已保存账号时，归属到当前选中的未登录账号，
+/// 避免首次添加账号时把尚未入库的唯一登录态清空。
+fn adopt_unowned_credential(library: &mut Library, baseline: &Snapshot) -> Result<()> {
+    let credentials = json(&baseline[CODEX_AUTH], "auth.json")?;
+    if !valid_tokens(&credentials) {
+        return Ok(());
+    }
+    let account_id = credentials["tokens"]["account_id"].as_str().unwrap();
+    let snapshot = serde_json::to_string(&credentials)?;
+    let owned = library.official_accounts.iter().any(|p| {
+        p.account_id.as_deref() == Some(account_id)
+            || p.official_auth.as_deref() == Some(snapshot.as_str())
+    });
+    if owned {
+        return Ok(());
+    }
+    let selected = library.selected_official.clone();
+    let Some(p) = library
+        .official_accounts
+        .iter_mut()
+        .find(|p| p.id == selected && p.account_id.is_none() && p.official_auth.is_none())
+    else {
+        return Ok(());
+    };
+    let claims = id_token_claims(&credentials);
+    p.account_id = Some(account_id.into());
+    p.email = claims["email"].as_str().map(str::to_owned);
+    p.account_name = claims["name"].as_str().map(str::to_owned);
+    p.official_auth = Some(snapshot);
+    Ok(())
+}
+
 pub fn apply(after: &mut Snapshot, baseline: &Snapshot, draft: &mut AgentDraft) -> Result<()> {
     let (base, disabled) = crate::environment::split_block(
         text(&baseline[CODEX_CONFIG])?,
@@ -237,6 +273,9 @@ pub fn apply(after: &mut Snapshot, baseline: &Snapshot, draft: &mut AgentDraft) 
     )?;
     let mut doc = parse_doc(&base)?;
     validate_conflicts(&doc, draft.mode)?;
+    if draft.mode == Mode::Official {
+        adopt_unowned_credential(&mut draft.library, baseline)?;
+    }
     let target = draft.resolve()?;
     let library = &draft.library;
     let next_auth;
