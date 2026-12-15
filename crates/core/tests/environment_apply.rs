@@ -499,6 +499,34 @@ fn migration_refuses_existing_acs_configuration() {
     assert_eq!(before, files(&p));
 }
 #[test]
+fn python_cache_alone_does_not_trigger_skill_updates() {
+    let (_d, p, repo, f) = setup();
+    let s = Service {
+        paths: &p,
+        runner: &f,
+    };
+    put(
+        &repo.join("skills/local/example-demo/scripts/tool.py"),
+        "pass",
+    );
+    s.apply(&s.prepare().unwrap()).unwrap();
+    let scripts = p.roots.claude.join("skills/example-demo/scripts");
+    put(&scripts.join("__pycache__/nested/data"), "cache");
+    put(&p.codex_skills.join("example-demo/tool.pyc"), "bytecode");
+    let before = files(&p);
+    let plan = s.prepare().unwrap();
+    assert!(!plan.has_changes());
+    s.apply(&plan).unwrap();
+    assert_eq!(before, files(&p));
+
+    put(&scripts.join("tool.py"), "changed");
+    let plan = s.prepare().unwrap();
+    assert!(plan.has_changes());
+    s.apply(&plan).unwrap();
+    assert_eq!(fs::read_to_string(scripts.join("tool.py")).unwrap(), "pass");
+    assert!(!s.prepare().unwrap().has_changes());
+}
+#[test]
 fn node_skill_reuses_unchanged_locked_dependencies_without_running_ci_again() {
     let (_d, p, repo, f) = setup();
     let skill = repo.join("skills/local/example-demo");
@@ -519,6 +547,7 @@ fn node_skill_reuses_unchanged_locked_dependencies_without_running_ci_again() {
         .filter(|a| a.get(1).is_some_and(|s| s == "ci"))
         .count();
     assert_eq!(count, 2);
+    put(&p.codex_skills.join("example-demo/tool.pyc"), "cache");
     assert!(!s.prepare().unwrap().has_changes());
     assert_eq!(
         f.calls

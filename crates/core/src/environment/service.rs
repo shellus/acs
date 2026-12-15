@@ -99,7 +99,7 @@ fn payload_hash(root: &Path) -> Result<String> {
     for e in walkdir::WalkDir::new(root)
         .sort_by_file_name()
         .into_iter()
-        .filter_entry(|e| e.file_name() != "node_modules")
+        .filter_entry(|e| e.file_name() != "node_modules" && published::skill_entry(e))
     {
         let e = e?;
         if e.file_type().is_dir() {
@@ -245,7 +245,7 @@ impl Service<'_> {
                 let actual = if takeover {
                     None
                 } else {
-                    match tree_hash(&target) {
+                    match published::skill_hash(&target) {
                         Ok(h) => Some(h),
                         Err(_) if fs::symlink_metadata(&target).is_err() => None,
                         Err(e) => return Err(e),
@@ -276,10 +276,10 @@ impl Service<'_> {
                             &["ci", "--omit=dev", "--no-audit", "--no-fund"],
                             Some(&rendered),
                         )?;
-                        tree_hash(&rendered)?
+                        published::skill_hash(&rendered)?
                     }
                 } else {
-                    tree_hash(&unit.path)?
+                    published::skill_hash(&unit.path)?
                 };
                 desired.insert(unit.name.clone(), wanted.clone());
                 let kind = if takeover {

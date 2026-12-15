@@ -18,6 +18,8 @@ acs doctor
 
 来源可为本地目录或 Git URL；本地目录使用当前内容，不 checkout 分支，远端来源按配置分支更新本机缓存。configure 可只修改 Profile 或 Agent；这些选择保存在 `ACS_HOME/environment.yaml`，默认 `~/.acs`。status/diff 展示具体变化但不写目标内容；没有漂移时 apply 不改写文件或时间。非终端 apply 必须显式 `--yes`。
 
+比对所有 Skill 时忽略任意层级的 `__pycache__` 目录和 `*.pyc` 文件。只有这些缓存存在差异时，apply 保留原目录和本机缓存。
+
 Codex Skills 使用 `~/.agents/skills`，Claude 使用其配置目录下的 `skills`。`CODEX_HOME` 与 `CLAUDE_CONFIG_DIR` 控制配置根，`ACS_HOME` 控制 acs 本机数据。`acs --root <目录> ...` 将账号配置、环境缓存/状态与两个 Agent 目标一起隔离；不读取真实用户环境。
 
 apply 只使用已发布 local/vendor 内容，不执行上游 build/patch。Node Skill 新增或更新时可能按 package-lock 执行 npm ci；需要 git、Node.js/npm 和相应网络。Agent 缺失或版本不足时，确认应用后可能运行 npm 全局安装。pin 表示精确版本，否则锁定版本是最低要求；无关非受管内容保留，同名接管与用户修改的受管内容会在计划中列出。

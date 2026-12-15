@@ -75,9 +75,28 @@ pub(super) fn portable_bytes(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     )
 }
 pub fn tree_hash(root: &Path) -> Result<String> {
+    hash_entries(root, |_| true)
+}
+
+pub(super) fn skill_hash(root: &Path) -> Result<String> {
+    hash_entries(root, skill_entry)
+}
+
+pub(super) fn skill_entry(entry: &walkdir::DirEntry) -> bool {
+    let kind = entry.file_type();
+    entry.depth() == 0
+        || !(kind.is_dir() && entry.file_name() == "__pycache__"
+            || kind.is_file() && entry.file_name().as_encoded_bytes().ends_with(b".pyc"))
+}
+
+fn hash_entries(root: &Path, include: impl FnMut(&walkdir::DirEntry) -> bool) -> Result<String> {
     let mut hash = Sha256::new();
     // Go WalkDir 按每层文件名排序，不能用所有相对路径的扁平排序替代。
-    for entry in walkdir::WalkDir::new(root).sort_by_file_name() {
+    for entry in walkdir::WalkDir::new(root)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_entry(include)
+    {
         let entry = entry?;
         if entry.file_type().is_dir() {
             continue;
