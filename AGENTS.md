@@ -14,7 +14,7 @@
 
 ## Agent 环境
 
-- 环境业务集中在 `crates/core/src/environment`，账号和环境共用路径解析、操作锁、原子写和事务。只支持 Codex 与 Claude；环境数据仓库独立，来源由本机配置决定，代码不得依赖源码树中的 `agent-env/`。
+- 环境业务集中在 `crates/core/src/environment`，账号和环境共用路径解析、操作锁、原子写和事务。指令与 Skills 支持 Codex、Claude、Antigravity；环境数据仓库独立，来源由本机配置决定，代码不得依赖源码树中的 `agent-env/`。
 - 普通读取只支持当前严格 YAML 与 `.vendor-snapshot.yaml` 格式，拒绝未知字段和 Agent。旧环境数据只允许经显式一次性导入转换，不添加自动兼容分支。
 - apply/status/diff 只消费已提交的 local/vendor；上游获取、build、patch 仅由显式 lock/vendor 维护入口执行。Node Skill 的本机依赖在暂存目录按锁准备。
 - 只复制、移动和替换确实新增、更新、删除的单个 Skill；未变化的 Skill 与无关非受管内容不触碰。status/diff 不复制 Skills 根；整根接管是例外。多 Skill 与文件提交失败必须逆序恢复，保留并报告回滚期间的外部修改。
@@ -29,8 +29,8 @@
 - 模式切换更新 `config.toml`、`auth.json` 与本机 `~/.acs/profiles.json`；切换 Tab 不落盘，保存或切换模式不得隐式修复历史对话。
 - Codex 官方模式支持 acs 核心的 PKCE 授权链接与粘贴完整回调 URL 登录，也可由官方客户端登录；后续 OAuth 刷新仍由官方客户端负责。Claude 登录与刷新由官方客户端负责。回调须严格校验地址及 state，换 token 与保存失败不得留下半写凭据，不记录回调 code 或 token。官方启动不得携带域名阻断或自定义 API 环境变量；仅凭本地凭证存在不得声称账号有效。
 - 所有 OAuth 入口在授权链接前显示实际换令牌代理：官方代理优先，未设置时按普通 HTTP 客户端的环境 / 系统代理发现并遵守 NO_PROXY，无可用路线才直连。路线在开始时冻结，显示与实际请求须一致，不隐式使用其他模式的代理。空官方代理给出地区限制提示；地区不支持错误指向登录确认的 p 和 CLI proxy 命令，服务端正文与凭据不进入错误日志。
-- 顶层客户端通过 `Client` 枚举（Codex、Claude、Antigravity）和 `Capabilities` 能力声明统一建模（区分 `official_accounts` 与 `custom_api`），在 GUI、CLI、TUI 中处于同一层级并共用选择、草稿、未保存检查、保存和启动流程。`Agent` 枚举保持只含 Codex 与 Claude，供自定义 API 表单、自定义配置迁移和 Agent 环境使用；环境功能必须仍只支持 Codex 与 Claude，拒绝未知 Agent。
-- Antigravity 具备官方账号管理与切换、独立 HTTP 代理配置和桌面版启动三项能力，不提供自定义 API、内置 OAuth、历史修复、环境/npm 管理或自定义配置导入导出；不具备的能力在 GUI/TUI 中不出现，不放占位控件，CLI 对不支持的操作返回明确错误。
+- 顶层客户端通过 `Client` 枚举（Codex、Claude、Antigravity）和 `Capabilities` 能力声明统一建模（区分 `official_accounts` 与 `custom_api`），在 GUI、CLI、TUI 中处于同一层级并共用选择、草稿、未保存检查、保存和启动流程。`Agent` 枚举保持只含 Codex 与 Claude，供自定义 API 表单、自定义配置迁移和 npm 包管理使用；环境配置与状态使用 Client，拒绝未知 Agent。
+- Antigravity 具备官方账号管理与切换、独立 HTTP 代理配置和桌面版启动三项能力，不提供自定义 API、内置 OAuth、历史修复、npm 包管理或自定义配置导入导出；不具备的能力在 GUI/TUI 中不出现，不放占位控件，CLI 对不支持的操作返回明确错误。
 - Antigravity 官方账号库与代理保存在 `~/.acs/profiles.json` 的 `antigravity` 段（`official_accounts`、`selected_official`、`proxy_url`，兼容仅含 `proxy_url` 或无该段的既有配置库），配置 ID 与 Codex / Claude 全局唯一；登录由 Antigravity 桌面版或 `agy` CLI 自身完成，两者共用系统凭据存储中的 `gemini:antigravity`（Windows 凭据管理器通用凭据、macOS Keychain；Linux 回退文件 `~/.gemini/antigravity-cli/antigravity-oauth-token` 已存在或无可用 Secret Service 时读写该文件，否则使用 Secret Service），切换账号时统一切换两者，仅凭本地凭据存在不得声称账号有效。凭据变更纳入 `Store` 基线、外部修改检测、操作锁与多目标失败回滚，且变更前须校验 Antigravity 桌面版（`Antigravity`/`language_server`）与 `agy` CLI 均未运行（检测失败 fail-closed）；凭据与 token 不进入日志或错误信息。保存 Antigravity 不改动 Codex / Claude 的活动配置与快照，不借用它们的代理，不修改系统代理或用户环境变量；代理仅用于从 acs 启动桌面版，不影响 `agy` CLI。非空代理启动时同时注入 `--proxy-server` 与代理环境变量（`NO_PROXY` 覆盖 `localhost,127.0.0.1,::1`），空代理时两者都不添加；启动前检测进程运行状态，已在运行时不停止它并阻止启动（检测失败 fail-closed）。
 - 官方代理按客户端保存在 `official_proxy_url`，自定义 API 代理按配置保存在 `custom_proxy_url`；当前模式生效的代理同步到 Codex `.env` 的 `ACS PROXY` 标记区块和 Claude `settings.json` 的 env，并注入桌面启动参数和子进程环境。不得修改 Windows 系统代理或用户环境变量；生效代理为空时只移除管理区块或键，保留原有内容。回归覆盖地址校验、父进程环境不变、幂等、禁用、模式保留、异常标记预检及包含 `.env` 的目标文件保存失败回滚。
 - 切换前保留当前凭证及各模式模型设置，官方退出登录后不得恢复旧令牌。多文件保存失败必须尝试恢复原状态并阻止启动。

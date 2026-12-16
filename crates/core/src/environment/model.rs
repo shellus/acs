@@ -1,4 +1,4 @@
-use crate::Agent;
+use crate::{Agent, Client};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -19,6 +19,7 @@ pub struct Manifest {
 #[serde(default, deny_unknown_fields)]
 pub struct Instructions {
     pub global: String,
+    pub extra: BTreeMap<Client, String>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -63,7 +64,7 @@ pub struct Build {
 pub struct Profile {
     pub include: Vec<String>,
     pub exclude: Vec<String>,
-    pub agents: BTreeMap<Agent, AgentProfile>,
+    pub agents: BTreeMap<Client, AgentProfile>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -164,7 +165,8 @@ impl Repository {
         repo.validate()?;
         Ok(repo)
     }
-    pub fn selection(&self, profile: &str, agent: Agent) -> Result<AgentProfile> {
+    pub fn selection(&self, profile: &str, agent: impl Into<Client>) -> Result<AgentProfile> {
+        let agent = agent.into();
         let p = self
             .manifest
             .profiles
@@ -191,6 +193,9 @@ impl Repository {
             ("skills.vendor", &m.skills.vendor),
         ] {
             relative_path(p, false).with_context(|| label)?;
+        }
+        for path in m.instructions.extra.values() {
+            relative_path(path, false).context("instructions.extra")?;
         }
         for a in Agent::ALL {
             if m.agents.get(&a).is_none_or(|p| p.package.trim().is_empty()) {
@@ -261,7 +266,7 @@ impl Repository {
                 bail!("Profile {name:?} 需要名称、Agent 和 include");
             }
             for (a, ap) in &p.agents {
-                if *a != Agent::Codex && !ap.disabled_skills.is_empty() {
+                if *a != Client::Codex && !ap.disabled_skills.is_empty() {
                     bail!("Profile {name} {} 不支持 disabled_skills", a.label());
                 }
                 let mut seen = BTreeSet::new();

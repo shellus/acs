@@ -654,6 +654,10 @@ fn environment_cli_apply_status_and_agent_group_use_isolated_npm() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    assert_eq!(
+        fs::read_to_string(dir.path().join(".gemini/GEMINI.md")).unwrap(),
+        "example rules\n"
+    );
     let config = dir.path().join("codex/config.toml");
     let before = fs::read(&config).unwrap();
     let modified = fs::metadata(&config).unwrap().modified().unwrap();
@@ -914,16 +918,8 @@ fn antigravity_cli_supports_proxy_listing_and_desktop_run_and_rejects_unsupporte
         codex_config
     );
 
-    // 环境与 npm 管理继续拒绝 antigravity。
+    // npm 包管理与全局参数仍不能用于选择环境。
     for args in [
-        vec![
-            "env",
-            "configure",
-            "--profile",
-            "default",
-            "--agents",
-            "antigravity",
-        ],
         vec!["agent", "status", "antigravity"],
         vec!["--agent", "antigravity", "env", "source", "show"],
     ] {

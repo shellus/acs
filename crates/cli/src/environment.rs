@@ -1,4 +1,4 @@
-use acs_core::{environment as env, Agent};
+use acs_core::{environment as env, Agent, Client};
 use anyhow::{bail, Result};
 use clap::{CommandFactory, Subcommand};
 use std::{
@@ -16,7 +16,7 @@ pub enum Command {
         #[arg(long)]
         profile: Option<String>,
         #[arg(long, value_delimiter = ',')]
-        agents: Option<Vec<Target>>,
+        agents: Option<Vec<EnvironmentTarget>>,
     },
     Validate {
         #[arg(long)]
@@ -76,6 +76,26 @@ pub enum AgentCommand {
         #[arg(value_delimiter = ',')]
         agents: Vec<Target>,
     },
+}
+#[derive(Clone, clap::ValueEnum)]
+pub enum EnvironmentTarget {
+    Codex,
+    Claude,
+    #[value(alias = "agy")]
+    Antigravity,
+    All,
+}
+fn expand_environment(targets: Vec<EnvironmentTarget>) -> Vec<Client> {
+    let mut selected = std::collections::BTreeSet::new();
+    for target in targets {
+        selected.insert(match target {
+            EnvironmentTarget::All => return Client::ALL.to_vec(),
+            EnvironmentTarget::Codex => Client::Codex,
+            EnvironmentTarget::Claude => Client::Claude,
+            EnvironmentTarget::Antigravity => Client::Antigravity,
+        });
+    }
+    selected.into_iter().collect()
 }
 #[derive(Clone)]
 pub enum Target {
@@ -209,7 +229,7 @@ pub fn run(command: Command, root: Option<&Path>) -> Result<()> {
             config_text(&c);
         }
         Command::Configure { profile, agents } => {
-            let c = env::configure(&paths, profile.as_deref(), agents.map(expand))?;
+            let c = env::configure(&paths, profile.as_deref(), agents.map(expand_environment))?;
             println!("本机环境选择已保存");
             config_text(&c);
         }

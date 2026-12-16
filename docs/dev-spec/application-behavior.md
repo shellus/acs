@@ -43,7 +43,7 @@ AGS 的环境管理职责已合并到共享核心，独立执行器退役；账�
 
 ## 配置和认证
 
-顶层客户端由 `Client` 枚举（`Codex`、`Claude`、`Antigravity`）与 `Capabilities` 能力声明（`official_accounts`、`custom_api`、`proxy`、`cli_launch`、`desktop_launch`、`oauth_login`、`daemon_restart`、`history_repair`、`download_links`）统一建模；三个客户端处于同一层级、各自独立生效。`Agent` 枚举保持只含 `Codex` 与 `Claude`，供 `environment`（YAML 严格解析、`Agent::ALL`、npm 安装/卸载与 Skills 部署）、`transfer`、`AgentDraft` 与 `CustomFields` 使用，从类型层面保证环境功能仍只支持 Codex 与 Claude 并拒绝未知 Agent。
+顶层客户端由 `Client` 枚举（`Codex`、`Claude`、`Antigravity`）与 `Capabilities` 能力声明（`official_accounts`、`custom_api`、`proxy`、`cli_launch`、`desktop_launch`、`oauth_login`、`daemon_restart`、`history_repair`、`download_links`）统一建模；三个客户端处于同一层级、各自独立生效。`Agent` 枚举保持只含 `Codex` 与 `Claude`，供 npm 安装/卸载、`transfer`、`AgentDraft` 与 `CustomFields` 使用。环境 Profile、全局指令、Skills 与受管状态使用 `Client`，拒绝未知客户端。
 
 GUI 草稿同时持有 Codex、Claude 与 Antigravity 的草稿，切换客户端只切显示，全部客户端的编辑一起参与“未保存修改”判断，共用同一套 `save` / `launch` 流程。GUI 保存请求显式携带当前 `Client`；核心 `Session::save_client` 校验和应用当前客户端，以及其余客户端中实际修改过的草稿。未改动的其他客户端不重写、不因其地址或认证校验失败阻塞当前保存；保存 Antigravity 时只更新 `profiles.json` 的 `antigravity` 段与按需更新 Antigravity 登录凭据，不触碰 Codex 与 Claude 的目标文件和快照。
 

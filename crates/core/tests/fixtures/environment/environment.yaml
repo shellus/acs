@@ -11,3 +11,4 @@ profiles:
     agents:
       codex: {include: ['local:example-*'], exclude: [example-other], disabled_skills: [example-disabled]}
       claude: {}
+      antigravity: {}

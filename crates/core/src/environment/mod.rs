@@ -19,7 +19,7 @@ mod published;
 use crate::{
     storage,
     transaction::{self, Change},
-    Agent, Roots, Store,
+    Agent, Client, Roots, Store,
 };
 use anyhow::{bail, Context, Result};
 use command::Runner;
@@ -41,11 +41,13 @@ pub const DISABLED_END: &str = "# END ACS MANAGED CODEX DISABLED SKILLS";
 pub struct Paths {
     pub roots: Roots,
     pub codex_skills: PathBuf,
+    pub gemini: PathBuf,
 }
 impl Paths {
     pub fn under(root: &Path) -> Self {
         Self {
             roots: Roots::under(root),
+            gemini: root.join(".gemini"),
             codex_skills: root.join(".agents/skills"),
         }
     }
@@ -53,6 +55,7 @@ impl Paths {
         let home = dirs::home_dir().context("无法确定用户主目录")?;
         Ok(Self {
             roots: Roots::discover()?,
+            gemini: home.join(".gemini"),
             codex_skills: home.join(".agents/skills"),
         })
     }
@@ -65,6 +68,7 @@ impl Paths {
         let parent = env("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
         Ok(Self {
             roots: Roots::resolve(home, &parent, env)?,
+            gemini: home.join(".gemini"),
             codex_skills: home.join(".agents/skills"),
         })
     }
@@ -77,13 +81,17 @@ impl Paths {
     pub fn state(&self) -> PathBuf {
         self.roots.acs.join("state/environment.json")
     }
-    pub fn destinations(&self, agent: Agent) -> (PathBuf, PathBuf) {
-        match agent {
-            Agent::Codex => (
+    pub fn destinations(&self, agent: impl Into<Client>) -> (PathBuf, PathBuf) {
+        match agent.into() {
+            Client::Antigravity => {
+                let gemini = &self.gemini;
+                (gemini.join("GEMINI.md"), gemini.join("config/skills"))
+            }
+            Client::Codex => (
                 self.roots.codex.join("AGENTS.md"),
                 self.codex_skills.clone(),
             ),
-            Agent::Claude => (
+            Client::Claude => (
                 self.roots.claude.join("CLAUDE.md"),
                 self.roots.claude.join("skills"),
             ),
@@ -113,7 +121,7 @@ pub struct EnvironmentConfig {
     pub source: String,
     pub branch: String,
     pub profile: String,
-    pub agents: Vec<Agent>,
+    pub agents: Vec<Client>,
 }
 impl Default for EnvironmentConfig {
     fn default() -> Self {
@@ -242,7 +250,7 @@ pub fn set_source(paths: &Paths, source: &str, branch: Option<&str>) -> Result<L
 pub fn configure(
     paths: &Paths,
     profile: Option<&str>,
-    agents: Option<Vec<Agent>>,
+    agents: Option<Vec<Client>>,
 ) -> Result<LocalConfig> {
     let _lock = paths.store().lock()?;
     let mut c = LocalConfig::load(&paths.config())?;
@@ -265,5 +273,9 @@ pub fn configure(
 pub fn validate(root: &Path) -> Result<()> {
     let repo = Repository::load(root)?;
     std::fs::read(repo.root.join(&repo.manifest.instructions.global)).context("读取全局指令")?;
+    for path in repo.manifest.instructions.extra.values() {
+        std::fs::read_to_string(repo.root.join(path))
+            .with_context(|| format!("读取附加指令 {path}"))?;
+    }
     published::validate(&repo)
 }

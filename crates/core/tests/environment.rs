@@ -44,7 +44,7 @@ fn strict_fields_agents_and_model_validation() {
         MANIFEST.replace("example-disabled]", "../escape]"),
         MANIFEST.replace("example-disabled]", "example, example]"),
         MANIFEST.replace("claude: {}", "example-agent: {}"),
-        MANIFEST.replace("claude: {}", "antigravity: {}"),
+        MANIFEST.replace("claude: {}", "antigravity: {disabled_skills: [example]}"),
         MANIFEST.replace("claude: {}", "claude: {typo: true}"),
         MANIFEST.replace("vendor: skills/vendor", "vendor: skills/vendor, typo: true"),
         MANIFEST.replace("version: 2", "unknown: true\nversion: 2"),
@@ -118,7 +118,12 @@ fn local_configuration_roundtrip_defaults_and_rejections() {
     assert!(!p.config().exists());
     let c = set_source(&p, d.path().to_str().unwrap(), None).unwrap();
     assert_eq!(c.environment.profile, "default");
-    let c = configure(&p, Some("default"), Some(vec![Agent::Codex, Agent::Claude])).unwrap();
+    let c = configure(
+        &p,
+        Some("default"),
+        Some(vec![Agent::Codex.into(), Agent::Claude.into()]),
+    )
+    .unwrap();
     assert_eq!(
         LocalConfig::load(&p.config()).unwrap().environment,
         c.environment
@@ -131,7 +136,7 @@ fn local_configuration_roundtrip_defaults_and_rejections() {
         "version: 1\nenvironment: {branch: ''}",
         "version: 1\nenvironment: {agents: [codex, codex]}",
         "version: 1\nenvironment: {agents: [example-agent]}",
-        "version: 1\nenvironment: {agents: [antigravity]}",
+        "version: 1\nenvironment: {agents: [unknown]}",
         "version: 1\nenvironment: {unknown: true}",
         "version: 1\nunknown: true",
     ] {

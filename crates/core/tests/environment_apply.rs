@@ -99,7 +99,12 @@ fn setup() -> (tempfile::TempDir, Paths, PathBuf, Fake) {
         "version: 1\nsources: {}\nskills: {}\n",
     );
     set_source(&paths, repo.to_str().unwrap(), None).unwrap();
-    configure(&paths, Some("default"), Some(Agent::ALL.to_vec())).unwrap();
+    configure(
+        &paths,
+        Some("default"),
+        Some(Agent::ALL.map(Into::into).to_vec()),
+    )
+    .unwrap();
     let fake = Fake::new(&d.path().join("npm"));
     (d, paths, repo, fake)
 }
@@ -262,7 +267,7 @@ fn state_recording_legacy_codex_root_retires_it_once() {
     .unwrap();
     let mut state = State::empty();
     state.agents.insert(
-        Agent::Codex,
+        Agent::Codex.into(),
         AgentState {
             version: "1.0.0".into(),
             instruction_hash: "example".into(),
@@ -414,8 +419,8 @@ fn npm_install_status_uninstall_and_state_use_actual_newer_version() {
     };
     s.apply(&s.prepare().unwrap()).unwrap();
     let state = State::load(&p.state()).unwrap();
-    assert_eq!(state.agents[&Agent::Codex].version, "1.3.0");
-    assert_eq!(state.agents[&Agent::Claude].version, "2.0.0");
+    assert_eq!(state.agents[&Agent::Codex.into()].version, "1.3.0");
+    assert_eq!(state.agents[&Agent::Claude.into()].version, "2.0.0");
     assert!(s.agent_status(&Agent::ALL).unwrap()[0].contains("1.3.0"));
     assert!(!f
         .calls
@@ -434,7 +439,7 @@ fn npm_install_status_uninstall_and_state_use_actual_newer_version() {
     assert!(!State::load(&p.state())
         .unwrap()
         .agents
-        .contains_key(&Agent::Codex));
+        .contains_key(&Agent::Codex.into()));
 }
 #[test]
 fn migration_windows_and_linux_is_atomic_idempotent_and_followed_by_zero_writes() {
@@ -879,7 +884,7 @@ fn unrelated_occupied_skill_does_not_block_apply_and_occupied_changed_skill_roll
 #[test]
 fn thousand_file_single_skill_benchmark() {
     let (_d, p, repo, f) = setup();
-    configure(&p, None, Some(vec![Agent::Codex])).unwrap();
+    configure(&p, None, Some(vec![Agent::Codex.into()])).unwrap();
     for i in 0..99 {
         let skill = repo.join(format!("skills/local/example-{i:03}"));
         put(
@@ -948,4 +953,51 @@ fn doctor_reports_good_environment_and_marker_state_inconsistency() {
         .checks
         .iter()
         .any(|c| !c.ok && c.name.contains("标记")));
+}
+
+#[test]
+fn antigravity_syncs_extra_rules_and_skills_without_an_npm_agent() {
+    use acs_core::Client;
+    let (d, p, repo, f) = setup();
+    let manifest = repo.join("environment.yaml");
+    put(
+        &manifest,
+        &fs::read_to_string(&manifest).unwrap().replace(
+            "global.md}",
+            "global.md, extra: {antigravity: instructions/extra.md}}",
+        ),
+    );
+    let extra = repo.join("instructions/extra.md");
+    put(&extra, "example additional rule\n");
+    configure(&p, None, Some(vec![Client::Antigravity])).unwrap();
+    let service = Service {
+        paths: &p,
+        runner: &f,
+    };
+    let plan = service.prepare().unwrap();
+    assert!(plan.packages.is_empty());
+    let file = d.path().join(".gemini/GEMINI.md");
+    let root = d.path().join(".gemini/config/skills");
+    put(&extra, "updated rule\n");
+    assert!(service.apply(&plan).is_err());
+    assert!(!file.exists());
+    put(&root.join("private/keep"), "keep");
+    service.apply(&service.prepare().unwrap()).unwrap();
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "example global rules\nupdated rule\n"
+    );
+    assert!(root.join("example-demo/SKILL.md").is_file());
+    assert!(root.join("private/keep").exists());
+    assert!(!service.prepare().unwrap().has_changes());
+    configure(&p, None, Some(Client::ALL.to_vec())).unwrap();
+    service.apply(&service.prepare().unwrap()).unwrap();
+    for a in Agent::ALL {
+        assert_eq!(
+            fs::read_to_string(p.destinations(a).0).unwrap(),
+            "example global rules\n"
+        );
+    }
+    put(&file, "external");
+    assert!(service.prepare().unwrap().has_changes());
 }

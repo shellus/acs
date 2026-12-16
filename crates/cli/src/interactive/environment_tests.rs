@@ -80,7 +80,7 @@ pub(super) fn configure_fixture(app: &mut App, root: &Path) {
     env::configure(
         &app.environment.paths,
         Some("default"),
-        Some(Agent::ALL.to_vec()),
+        Some(Agent::ALL.map(Into::into).to_vec()),
     )
     .unwrap();
     let fake = runner(root);

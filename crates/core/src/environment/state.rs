@@ -9,7 +9,7 @@ pub struct State {
     pub branch: String,
     pub commit: String,
     pub profile: String,
-    pub agents: BTreeMap<Agent, AgentState>,
+    pub agents: BTreeMap<Client, AgentState>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

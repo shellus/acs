@@ -141,9 +141,16 @@ impl Service<'_> {
             repo.root.join(&repo.manifest.skills.vendor),
         ]
         .into_iter()
+        .chain(
+            repo.manifest
+                .instructions
+                .extra
+                .values()
+                .map(|p| repo.root.join(p)),
+        )
         .map(|p| Ok((p.clone(), tree::fingerprint(&p)?)))
         .collect::<Result<Vec<_>>>()?;
-        let instruction = fs::read(repo.root.join(&repo.manifest.instructions.global))?;
+        let global = fs::read(repo.root.join(&repo.manifest.instructions.global))?;
         fs::create_dir_all(self.paths.cache().join("builds"))?;
         let workspace = tempfile::tempdir_in(self.paths.cache().join("builds"))?;
         let state = State::load(&self.paths.state())?;
@@ -169,21 +176,34 @@ impl Service<'_> {
             "vendor",
             &repo.root.join(&repo.manifest.skills.vendor),
         )?);
-        let active: Vec<_> = Agent::ALL
+        let active: Vec<_> = Client::ALL
             .into_iter()
             .map(|a| self.paths.destinations(a).1)
             .collect();
         for agent in &e.agents {
             let selection = repo.selection(&e.profile, *agent)?;
             let selected = select_units(&selection.include, &selection.exclude, &units)?;
-            let pkg = repo.package(*agent)?;
-            let installed = pkg.installed(self.runner)?;
-            let result_version = if pkg.satisfied(&installed) {
-                installed.clone()
+            let mut instruction = global.clone();
+            if let Some(path) = repo.manifest.instructions.extra.get(agent) {
+                let extra = fs::read_to_string(repo.root.join(path))?;
+                if !instruction.ends_with(b"\n") {
+                    instruction.push(b'\n');
+                }
+                instruction.extend_from_slice(extra.as_bytes());
+            }
+            let result_version = if let Some(npm_agent) = agent.as_agent() {
+                let pkg = repo.package(npm_agent)?;
+                let installed = pkg.installed(self.runner)?;
+                let result_version = if pkg.satisfied(&installed) {
+                    installed.clone()
+                } else {
+                    pkg.version.clone()
+                };
+                plan.packages.push((pkg, installed));
+                result_version
             } else {
-                pkg.version.clone()
+                String::new()
             };
-            plan.packages.push((pkg, installed));
             let (guidance, root) = self.paths.destinations(*agent);
             file_change(
                 &mut plan,
@@ -191,7 +211,7 @@ impl Service<'_> {
                 Some(instruction.clone()),
                 &format!("{} 全局指令：更新", agent.label()),
             )?;
-            if *agent == Agent::Codex {
+            if *agent == Client::Codex {
                 let path = self.paths.roots.codex.join("config.toml");
                 let old = storage::read(&path)?;
                 let text = std::str::from_utf8(old.as_deref().unwrap_or_default())?;
@@ -341,7 +361,7 @@ impl Service<'_> {
                 }
             }
             let mut retired = vec![];
-            if *agent == Agent::Codex {
+            if *agent == Client::Codex {
                 retired.push(self.paths.roots.codex.join("skills"));
             }
             // 旧 AGS 状态可能把 Codex 旧默认根记为 skills_root，去重避免同一路径重复登记。
@@ -607,7 +627,7 @@ impl Service<'_> {
             if *agent == Agent::Codex {
                 roots.push(self.paths.roots.codex.join("skills"));
             }
-            if let Some(s) = state.agents.get(agent) {
+            if let Some(s) = state.agents.get(&Client::from(*agent)) {
                 if !roots.contains(&s.skills_root) && !s.skills_root.as_os_str().is_empty() {
                     roots.push(s.skills_root.clone());
                 }
@@ -634,7 +654,7 @@ impl Service<'_> {
                 });
             }
 
-            if state.agents.remove(agent).is_some() {
+            if state.agents.remove(&Client::from(*agent)).is_some() {
                 files.push(Change {
                     path: guidance,
                     content: None,
