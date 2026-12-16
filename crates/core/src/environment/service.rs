@@ -47,6 +47,12 @@ fn hash(bytes: &[u8]) -> String {
 fn real_dir(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
 }
+fn same_target(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
+}
 fn file_change(
     plan: &mut Plan,
     path: PathBuf,
@@ -360,6 +366,33 @@ impl Service<'_> {
                     )?;
                 }
             }
+            for shadow in self.paths.shadow_skill_roots(*agent) {
+                if shadow.as_os_str().is_empty()
+                    || active.contains(&shadow)
+                    || !real_dir(&shadow)
+                    || same_target(&shadow, &root)
+                {
+                    continue;
+                }
+                let display = shadow
+                    .strip_prefix(&self.paths.gemini)
+                    .unwrap_or(&shadow)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                for name in desired.keys() {
+                    let shadowed = shadow.join(name);
+                    if fs::symlink_metadata(&shadowed).is_err()
+                        || plan.roots.iter().any(|r| r.path == shadowed)
+                    {
+                        continue;
+                    }
+                    add_node(&mut plan, shadowed, None)?;
+                    plan.changes.push(format!(
+                        "{} Skill {name}：移除高优先级遮蔽副本（{display}）",
+                        agent.label()
+                    ));
+                }
+            }
             let mut retired = vec![];
             if *agent == Client::Codex {
                 retired.push(self.paths.roots.codex.join("skills"));
@@ -397,7 +430,10 @@ impl Service<'_> {
                     if !safe_name(name) {
                         bail!("历史根含不安全 Skill 名");
                     }
-                    add_node(&mut plan, old.join(name), None)?;
+                    let node = old.join(name);
+                    if !plan.roots.iter().any(|r| r.path == node) {
+                        add_node(&mut plan, node, None)?;
+                    }
                 }
                 file_change(
                     &mut plan,

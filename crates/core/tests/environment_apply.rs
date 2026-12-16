@@ -1001,3 +1001,57 @@ fn antigravity_syncs_extra_rules_and_skills_without_an_npm_agent() {
     put(&file, "external");
     assert!(service.prepare().unwrap().has_changes());
 }
+
+#[test]
+fn antigravity_removes_shadowing_skills_and_preserves_custom_and_symlink_roots() {
+    use acs_core::Client;
+    let (d, p, _repo, f) = setup();
+    configure(&p, None, Some(vec![Client::Antigravity])).unwrap();
+    let service = Service {
+        paths: &p,
+        runner: &f,
+    };
+    service.apply(&service.prepare().unwrap()).unwrap();
+    assert!(!service.prepare().unwrap().has_changes());
+
+    let cli_shadow = d.path().join(".gemini/antigravity-cli/skills");
+    let legacy_shadow = d.path().join(".gemini/skills");
+    put(&cli_shadow.join("example-demo/SKILL.md"), "stale cli copy");
+    put(&cli_shadow.join("custom-local/SKILL.md"), "keep custom");
+    put(
+        &legacy_shadow.join("example-demo/SKILL.md"),
+        "stale legacy copy",
+    );
+
+    let plan = service.prepare().unwrap();
+    assert!(plan.has_changes());
+    assert!(plan
+        .changes
+        .iter()
+        .any(|c| c.contains("example-demo") && c.contains("antigravity-cli/skills")));
+    assert!(plan
+        .changes
+        .iter()
+        .any(|c| c.contains("example-demo") && c.contains("（skills）")));
+
+    service.apply(&plan).unwrap();
+    assert!(!cli_shadow.join("example-demo").exists());
+    assert!(!legacy_shadow.join("example-demo").exists());
+    assert!(cli_shadow.join("custom-local/SKILL.md").is_file());
+    assert!(d
+        .path()
+        .join(".gemini/config/skills/example-demo/SKILL.md")
+        .is_file());
+    assert!(!service.prepare().unwrap().has_changes());
+
+    #[cfg(unix)]
+    {
+        fs::remove_dir_all(&cli_shadow).unwrap();
+        std::os::unix::fs::symlink(d.path().join(".gemini/config/skills"), &cli_shadow).unwrap();
+        assert!(!service.prepare().unwrap().has_changes());
+        assert!(d
+            .path()
+            .join(".gemini/config/skills/example-demo/SKILL.md")
+            .is_file());
+    }
+}

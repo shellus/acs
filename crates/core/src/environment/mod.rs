@@ -97,6 +97,16 @@ impl Paths {
             ),
         }
     }
+    /// 高于目标 `skills` 根目录优先级的历史/遗留目录；其中与受管项同名的非受管副本会遮蔽最新版本。
+    pub fn shadow_skill_roots(&self, agent: impl Into<Client>) -> Vec<PathBuf> {
+        match agent.into() {
+            Client::Antigravity => vec![
+                self.gemini.join("antigravity-cli/skills"),
+                self.gemini.join("skills"),
+            ],
+            Client::Codex | Client::Claude => vec![],
+        }
+    }
     pub fn store(&self) -> Store {
         Store::new(self.roots.clone())
     }

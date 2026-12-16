@@ -20,7 +20,7 @@ acs doctor
 
 比对所有 Skill 时忽略任意层级的 `__pycache__` 目录和 `*.pyc` 文件。只有这些缓存存在差异时，apply 保留原目录和本机缓存。
 
-使用 `acs env configure --profile default --agents all` 启用三个客户端，也可以用 `--agents antigravity` 单独选择 Antigravity（别名 `agy`）。Profile 的 `agents` 中须声明相应客户端。Antigravity 使用 `~/.gemini/GEMINI.md` 和 `~/.gemini/config/skills`，不管理 agy 二进制或凭据。它也能发现 `~/.agents/skills`，同名时优先使用自己的目录。
+使用 `acs env configure --profile default --agents all` 启用三个客户端，也可以用 `--agents antigravity` 单独选择 Antigravity（别名 `agy`）。Profile 的 `agents` 中须声明相应客户端。Antigravity 使用 `~/.gemini/GEMINI.md` 和 `~/.gemini/config/skills`，不管理 agy 二进制或凭据。它也能发现 `~/.agents/skills`，同名时优先使用自己的目录；若更高优先级的历史目录（`~/.gemini/antigravity-cli/skills`、`~/.gemini/skills`）存在与受管 Skill 同名的真实副本，`status`/`diff` 会报告为漂移并在 `apply` 时移除，非同名自建 Skill 与指向受管目录的符号链接保持不变。
 
 环境仓库示例片段如下。先在所有主机升级到 acs 3.6.0 或更新版本，旧版本会拒绝新增字段。可选的 `extra` 按客户端追加文件内容，公共指令没有结尾换行时自动补一个换行。
 
