@@ -1187,7 +1187,6 @@ fn sample_ag_cred(email: &str, access: &str) -> Vec<u8> {
         },
         "auth_method": "consumer",
         "id_token_email": email,
-        "unified": true,
         "writer_id": "vnd_example"
     }))
     .unwrap()

@@ -832,7 +832,6 @@ fn antigravity_cli_supports_proxy_listing_and_desktop_run_and_rejects_unsupporte
         },
         "auth_method": "consumer",
         "id_token_email": "work@example.com",
-        "unified": true,
         "writer_id": "vnd_example"
     }))
     .unwrap();
@@ -860,7 +859,6 @@ fn antigravity_cli_supports_proxy_listing_and_desktop_run_and_rejects_unsupporte
         },
         "auth_method": "consumer",
         "id_token_email": "personal@example.com",
-        "unified": true,
         "writer_id": "vnd_example"
     }))
     .unwrap();

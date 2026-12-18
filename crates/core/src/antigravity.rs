@@ -6,10 +6,10 @@ use anyhow::{bail, Context, Result};
 use serde_json::Value;
 use std::path::PathBuf;
 
-/// Antigravity 桌面版与 agy CLI（1.6 起的统一登录）共用的系统密钥环服务与账号名（`zalando/go-keyring` 约定）。
-/// Windows 凭据管理器中对应 `TargetName = "gemini:antigravity-unified"`、`UserName = "antigravity-unified"`。
+/// Antigravity 桌面版与 agy CLI 共用的系统密钥环服务与账号名（`zalando/go-keyring` 约定）。
+/// Windows 凭据管理器中对应 `TargetName = "gemini:antigravity"`、`UserName = "antigravity"`。
 pub const KEYRING_SERVICE: &str = "gemini";
-pub const KEYRING_USER: &str = "antigravity-unified";
+pub const KEYRING_USER: &str = "antigravity";
 
 /// 可替换的 Antigravity 凭据存储接口；测试和隔离目录必须使用文件或假实现，禁止触碰真实凭据管理器。
 pub trait CredentialBackend: Send + Sync {
@@ -280,9 +280,9 @@ mod platform {
     /// 无可用 Secret Service 时 agy 使用的文件回退存储（明文 JSON，权限 0600）。
     fn token_file() -> Result<FileCredentialBackend> {
         let home = dirs::home_dir().context("无法确定用户主目录")?;
-        Ok(FileCredentialBackend(home.join(
-            ".gemini/antigravity-cli/antigravity-oauth-token-unified",
-        )))
+        Ok(FileCredentialBackend(
+            home.join(".gemini/antigravity-cli/antigravity-oauth-token"),
+        ))
     }
 
     fn keyring_usable() -> bool {
@@ -588,27 +588,16 @@ pub fn apply(
         return Ok(());
     }
     adopt_unowned_credential(draft, baseline)?;
-    let selected = draft.selected_official.clone();
     let target = draft
-        .official_accounts
-        .iter_mut()
-        .find(|p| p.id == selected)
+        .selected()
         .context("请先添加并选择 Antigravity 官方账号")?;
     let desired = match &target.official_auth {
         Some(raw) => {
-            let mut cred = parse_credential(raw.as_bytes())?;
+            let cred = parse_credential(raw.as_bytes())?;
             if !valid_tokens(&cred) {
                 bail!("Antigravity 官方凭据不完整，请先重新登录或核对凭据存储")
             }
-            // 统一登录槽位只接受带 `unified: true` 的凭据；缺少该标记时 agy 会把它迁回旧槽位并删除统一槽位。
-            if cred["unified"] != Value::Bool(true) {
-                cred["unified"] = Value::Bool(true);
-                target.official_auth = Some(cred.to_string());
-            }
-            target
-                .official_auth
-                .as_ref()
-                .map(|raw| raw.as_bytes().to_vec())
+            Some(raw.as_bytes().to_vec())
         }
         None => None,
     };
@@ -690,7 +679,6 @@ mod tests {
             },
             "auth_method": "consumer",
             "id_token_email": email,
-            "unified": true,
             "writer_id": "vnd_example"
         }))
         .unwrap()
@@ -823,39 +811,6 @@ mod tests {
         assert_eq!(after[ANTIGRAVITY_CREDENTIAL], None);
         assert!(draft.official_accounts[1].official_auth.is_none());
         assert!(draft.official_accounts[0].official_auth.is_some());
-    }
-
-    #[test]
-    fn apply_marks_stored_legacy_credential_as_unified_and_updates_snapshot() {
-        let mut legacy: Value =
-            serde_json::from_slice(&sample_cred("one@example.com", "example-secret-one")).unwrap();
-        legacy.as_object_mut().unwrap().remove("unified");
-        let mut draft = Antigravity {
-            official_accounts: vec![Profile {
-                id: "aaaaaaaa".into(),
-                name: Some("账号一".into()),
-                account_id: Some("one@example.com".into()),
-                official_auth: Some(legacy.to_string()),
-                ..Default::default()
-            }],
-            selected_official: "aaaaaaaa".into(),
-            ..Default::default()
-        };
-        let baseline = snap(None);
-        let mut after = baseline.clone();
-        apply(&mut after, &baseline, &mut draft, &|| Ok(())).unwrap();
-        let written: Value =
-            serde_json::from_slice(after[ANTIGRAVITY_CREDENTIAL].as_deref().unwrap()).unwrap();
-        assert_eq!(written["unified"], Value::Bool(true));
-        assert_eq!(written["token"], legacy["token"]);
-        assert_eq!(
-            draft.official_accounts[0]
-                .official_auth
-                .as_deref()
-                .map(str::as_bytes),
-            after[ANTIGRAVITY_CREDENTIAL].as_deref()
-        );
-        launch_check(&after, &draft).unwrap();
     }
 
     #[test]
