@@ -80,6 +80,41 @@ fn file_change(
     }
     Ok(())
 }
+/// 计算 `statusLine` 目标值；未声明且无受管记录时不读取设置文件。
+/// 声明移除后仅在目标仍等于上次写入值时删除键，用户改动过则放弃管理、不触碰。
+fn statusline_next(
+    path: &Path,
+    desired: Option<&StatusLine>,
+    recorded: Option<&serde_json::Value>,
+) -> Result<Option<(Vec<u8>, &'static str)>> {
+    if desired.is_none() && recorded.is_none() {
+        return Ok(None);
+    }
+    let before = storage::read(path)?;
+    let mut settings = crate::config::json(&before, &path.display().to_string())?;
+    let current = settings.get("statusLine").cloned();
+    let next = match desired {
+        Some(d) => Some(d.value()),
+        None if current.as_ref() == recorded => None,
+        None => return Ok(None),
+    };
+    if current == next {
+        return Ok(None);
+    }
+    let kind = match (&current, &next) {
+        (None, _) => "新增",
+        (_, None) => "移除受管配置",
+        _ => "更新",
+    };
+    let map = settings.as_object_mut().context("设置文件必须是对象")?;
+    match next {
+        Some(v) => map.insert("statusLine".into(), v),
+        None => map.remove("statusLine"),
+    };
+    let mut bytes = serde_json::to_vec_pretty(&settings)?;
+    bytes.push(b'\n');
+    Ok(Some((bytes, kind)))
+}
 fn add_node(plan: &mut Plan, path: PathBuf, source: Option<&Path>) -> Result<()> {
     let baseline = tree::fingerprint(&path)?;
     let stage = if let Some(source) = source {
@@ -445,6 +480,22 @@ impl Service<'_> {
                     .push(format!("{} 历史 Skills 根：清理受管项", agent.label()));
             }
 
+            let recorded = plan
+                .state
+                .agents
+                .get(agent)
+                .and_then(|s| s.statusline.clone());
+            if let Some(path) = self.paths.settings(*agent) {
+                let wanted = selection.statusline.as_ref();
+                if let Some((bytes, kind)) = statusline_next(&path, wanted, recorded.as_ref())? {
+                    file_change(
+                        &mut plan,
+                        path,
+                        Some(bytes),
+                        &format!("{} 状态栏：{kind}", agent.label()),
+                    )?;
+                }
+            }
             plan.state.agents.insert(
                 *agent,
                 AgentState {
@@ -452,6 +503,7 @@ impl Service<'_> {
                     instruction_hash: hash(&instruction),
                     skills: desired,
                     skills_root: root,
+                    statusline: selection.statusline.as_ref().map(StatusLine::value),
                 },
             );
         }
@@ -690,6 +742,18 @@ impl Service<'_> {
                 });
             }
 
+            let recorded = state
+                .agents
+                .get(&Client::from(*agent))
+                .and_then(|s| s.statusline.clone());
+            if let (Some(path), Some(r)) = (self.paths.settings(*agent), recorded) {
+                if let Some((bytes, _)) = statusline_next(&path, None, Some(&r))? {
+                    files.push(Change {
+                        path,
+                        content: Some(bytes),
+                    });
+                }
+            }
             if state.agents.remove(&Client::from(*agent)).is_some() {
                 files.push(Change {
                     path: guidance,

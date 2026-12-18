@@ -72,6 +72,29 @@ pub struct AgentProfile {
     pub include: Vec<String>,
     pub exclude: Vec<String>,
     pub disabled_skills: Vec<String>,
+    pub statusline: Option<StatusLine>,
+}
+/// 客户端 `settings.json` 中 `statusLine` 键的完整声明；声明后 acs 独占该键。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StatusLine {
+    pub command: String,
+    pub padding: Option<u32>,
+    /// 仅 Antigravity：在内置状态栏下方叠加显示，而非替换。
+    pub stack_with_default: Option<bool>,
+}
+impl StatusLine {
+    /// 写入目标 `settings.json` 的 `statusLine` 值。
+    pub fn value(&self) -> serde_json::Value {
+        let mut v = serde_json::json!({"type": "command", "command": self.command});
+        if let Some(p) = self.padding {
+            v["padding"] = p.into();
+        }
+        if let Some(s) = self.stack_with_default {
+            v["stack_with_default"] = s.into();
+        }
+        v
+    }
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -180,6 +203,7 @@ impl Repository {
             include: p.include.iter().chain(&a.include).cloned().collect(),
             exclude: p.exclude.iter().chain(&a.exclude).cloned().collect(),
             disabled_skills: a.disabled_skills.clone(),
+            statusline: a.statusline.clone(),
         })
     }
     pub fn validate(&self) -> Result<()> {
@@ -268,6 +292,23 @@ impl Repository {
             for (a, ap) in &p.agents {
                 if *a != Client::Codex && !ap.disabled_skills.is_empty() {
                     bail!("Profile {name} {} 不支持 disabled_skills", a.label());
+                }
+                if let Some(sl) = &ap.statusline {
+                    if *a == Client::Codex {
+                        bail!("Profile {name} Codex 不支持 statusline");
+                    }
+                    if sl.command.trim().is_empty() || sl.command.contains(['\n', '\r']) {
+                        bail!(
+                            "Profile {name} {} statusline.command 不能为空或含换行",
+                            a.label()
+                        );
+                    }
+                    if *a != Client::Antigravity && sl.stack_with_default.is_some() {
+                        bail!(
+                            "Profile {name} {} 不支持 statusline.stack_with_default",
+                            a.label()
+                        );
+                    }
                 }
                 let mut seen = BTreeSet::new();
                 for s in &ap.disabled_skills {

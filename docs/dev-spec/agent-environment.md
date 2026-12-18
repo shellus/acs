@@ -30,7 +30,7 @@ acs env import-ags
 | 来源缓存 | ACS_HOME/cache/environment；来源与分支组合的 SHA-256 前 16 位作为目录键 |
 | 构建暂存 | ACS_HOME/cache/builds；只暂存已发布快照，计划销毁后清理 |
 | 应用状态 | ACS_HOME/state/environment.json，JSON v1；source、branch、commit、profile、agents |
-| Agent 状态 | version、instruction_hash、skills（名称到哈希）、skills_root |
+| Agent 状态 | version、instruction_hash、skills（名称到哈希）、skills_root，可选 statusline（上次写入的 statusLine 值） |
 | Skills 标记 | Skills 根下 .acs-managed.json，JSON v1，skills（名称到哈希） |
 | 迁移收据 | ACS_HOME/state/environment-import.json，JSON v1；旧配置/状态路径及其联合内容哈希 |
 | 排他锁 | ACS_HOME/operation.lock，与账号保存、历史修复共用 Store::lock |
@@ -56,6 +56,8 @@ prepare 同步环境仓库，校验后只消费 skills/local、skills/vendor；�
 计划明确列出新增、更新、同名非受管内容接管、受管项删除及历史根清理。用户修改过的受管内容计划更新，非受管同名内容按接管处理，必须随 apply 确认；无关非受管项、旧根中的个人内容和系统 Skills 保留。受管标记变更带 Agent 名称，避免两个根的更新无法区分。文件或链接形式的 Skills 根可以计划接管，目录链接本身被替换，其指向的数据不改动。
 
 Codex 使用 `# BEGIN ACS MANAGED CODEX DISABLED SKILLS` / `# END ACS MANAGED CODEX DISABLED SKILLS`，生成排序后的 skills.config 数组，保留其余文本和换行风格；重复、缺失、逆序标记拒绝写入。账号保存先拆出此块，再编辑其余 TOML，最后原样接回；env 只更新块。两条路径共用操作锁和目标基线，旧账号草稿不会覆盖后来 apply 的禁用配置。
+
+`statusline` 只允许在 Profile 的 claude/antigravity 下声明，`stack_with_default` 只允许 antigravity。声明值序列化为 `{"type":"command","command":…}` 加可选 `padding`/`stack_with_default`，与目标 `statusLine` 按 JSON 值比较；不同则整体替换该键并以 2 空格格式重写设置文件，作为普通文件变更纳入基线与事务。AgentState 的可选 `statusline` 记录上次写入值；未声明时仅在目标等于该记录时删除键，否则放弃管理。未声明且无记录时不读取设置文件。uninstall 按同一规则清理 Claude。env apply 不结束运行中的客户端。
 
 apply 校验计划时的配置与 Skills 基线，然后按 pin/minimum 要求安装 Agent；非 pin 不降级，无法解析的已安装版本保留。只对新增、更新、移除的单个 Skill 在同级暂存、备份并 rename 替换；未变化的 Skill 和非受管内容不复制、不移动。status/diff 不复制 Skills 根。只有整根接管仍替换目录实体/链接，之后调用通用文件事务写指令、Codex 配置、标记和状态。失败逆序恢复；外部再次修改的目录不覆盖，并保留备份、报告路径。没有变更时不写目标文件、标记或状态，也不改修改时间。npm 全局安装/卸载不是文件事务的一部分，文件应用失败不会尝试降级或重装 npm 包。
 

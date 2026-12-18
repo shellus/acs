@@ -18,6 +18,9 @@ pub struct AgentState {
     pub instruction_hash: String,
     pub skills: BTreeMap<String, String>,
     pub skills_root: PathBuf,
+    /// 上次写入的 `statusLine` 值；声明移除时仅在目标仍等于它时删除。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statusline: Option<serde_json::Value>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

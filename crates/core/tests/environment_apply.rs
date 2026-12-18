@@ -273,6 +273,7 @@ fn state_recording_legacy_codex_root_retires_it_once() {
             instruction_hash: "example".into(),
             skills,
             skills_root: legacy.clone(),
+            statusline: None,
         },
     );
     storage::write(&p.state(), Some(&state.encode().unwrap())).unwrap();
@@ -1054,4 +1055,141 @@ fn antigravity_removes_shadowing_skills_and_preserves_custom_and_symlink_roots()
             .join(".gemini/config/skills/example-demo/SKILL.md")
             .is_file());
     }
+}
+
+fn declare_statusline(repo: &Path, claude: &str, antigravity: &str) {
+    let manifest = repo.join("environment.yaml");
+    let text = include_str!("fixtures/environment/environment.yaml")
+        .replace("claude: {}", &format!("claude: {claude}"))
+        .replace("antigravity: {}", &format!("antigravity: {antigravity}"));
+    put(&manifest, &text);
+}
+
+#[test]
+fn statusline_is_written_idempotent_drift_checked_and_released_safely() {
+    use acs_core::Client;
+    let (d, p, repo, f) = setup();
+    configure(&p, None, Some(Client::ALL.to_vec())).unwrap();
+    let service = Service {
+        paths: &p,
+        runner: &f,
+    };
+    let claude = p.roots.claude.join("settings.json");
+    let agy = d.path().join(".gemini/antigravity-cli/settings.json");
+    // 未声明时不读取设置文件，损坏内容也不影响 apply。
+    put(&agy, "not json");
+    service.apply(&service.prepare().unwrap()).unwrap();
+    assert_eq!(fs::read_to_string(&agy).unwrap(), "not json");
+
+    put(&claude, "{\n  \"theme\": \"dark\",\n  \"statusLine\": {\"type\": \"command\", \"command\": \"example-old\"}\n}\n");
+    put(&agy, "{\"model\": \"example-model\"}\n");
+    declare_statusline(
+        &repo,
+        "{statusline: {command: example-status, padding: 1}}",
+        "{statusline: {command: example-status --agy, stack_with_default: false}}",
+    );
+    let plan = service.prepare().unwrap();
+    assert!(
+        plan.changes.contains(&"Claude 状态栏：更新".into()),
+        "{:?}",
+        plan.changes
+    );
+    assert!(
+        plan.changes.contains(&"Antigravity 状态栏：新增".into()),
+        "{:?}",
+        plan.changes
+    );
+    service.apply(&plan).unwrap();
+    let c: serde_json::Value = serde_json::from_slice(&fs::read(&claude).unwrap()).unwrap();
+    assert_eq!(c["theme"], "dark");
+    assert_eq!(
+        c["statusLine"],
+        serde_json::json!({"type": "command", "command": "example-status", "padding": 1})
+    );
+    let a: serde_json::Value = serde_json::from_slice(&fs::read(&agy).unwrap()).unwrap();
+    assert_eq!(a["model"], "example-model");
+    assert_eq!(
+        a["statusLine"],
+        serde_json::json!({"type": "command", "command": "example-status --agy", "stack_with_default": false})
+    );
+
+    // 无变更时不改写；外部改动报告漂移。
+    let before = fs::read(&claude).unwrap();
+    let plan = service.prepare().unwrap();
+    assert!(!plan.has_changes(), "{:?}", plan.changes);
+    put(&claude, "{\"theme\": \"dark\", \"statusLine\": {\"type\": \"command\", \"command\": \"example-wrapper\"}}");
+    assert!(service
+        .prepare()
+        .unwrap()
+        .changes
+        .contains(&"Claude 状态栏：更新".into()));
+    put(&claude, std::str::from_utf8(&before).unwrap());
+
+    // 计划后外部修改设置文件，旧计划失效。
+    declare_statusline(&repo, "{statusline: {command: example-next}}", "{}");
+    let plan = service.prepare().unwrap();
+    put(&claude, "{\"theme\": \"light\"}");
+    assert!(service.apply(&plan).is_err());
+    put(&claude, std::str::from_utf8(&before).unwrap());
+
+    // 移除声明：未改动的受管值被删除，用户改过的保留。
+    put(&agy, "{\"model\": \"example-model\", \"statusLine\": {\"type\": \"command\", \"command\": \"example-user\"}}");
+    put(
+        &repo.join("environment.yaml"),
+        include_str!("fixtures/environment/environment.yaml"),
+    );
+    let plan = service.prepare().unwrap();
+    assert!(
+        plan.changes.contains(&"Claude 状态栏：移除受管配置".into()),
+        "{:?}",
+        plan.changes
+    );
+    assert!(!plan
+        .changes
+        .iter()
+        .any(|c| c.starts_with("Antigravity 状态栏")));
+    service.apply(&plan).unwrap();
+    let c: serde_json::Value = serde_json::from_slice(&fs::read(&claude).unwrap()).unwrap();
+    assert!(c.get("statusLine").is_none());
+    assert_eq!(c["theme"], "dark");
+    assert!(fs::read_to_string(&agy).unwrap().contains("example-user"));
+    assert!(!service.prepare().unwrap().has_changes());
+}
+
+#[test]
+fn statusline_declaration_is_validated_and_removed_by_uninstall() {
+    let (_d, p, repo, f) = setup();
+    let service = Service {
+        paths: &p,
+        runner: &f,
+    };
+    declare_statusline(
+        &repo,
+        "{statusline: {command: example, stack_with_default: true}}",
+        "{}",
+    );
+    assert!(service.prepare().is_err());
+    declare_statusline(&repo, "{statusline: {command: ' '}}", "{}");
+    assert!(service.prepare().is_err());
+    let manifest = repo.join("environment.yaml");
+    put(
+        &manifest,
+        &include_str!("fixtures/environment/environment.yaml").replace(
+            "disabled_skills:",
+            "statusline: {command: example}, disabled_skills:",
+        ),
+    );
+    assert!(service.prepare().is_err());
+
+    declare_statusline(&repo, "{statusline: {command: example-status}}", "{}");
+    let claude = p.roots.claude.join("settings.json");
+    put(&claude, "{\"theme\": \"dark\"}");
+    service.apply(&service.prepare().unwrap()).unwrap();
+    assert!(fs::read_to_string(&claude)
+        .unwrap()
+        .contains("example-status"));
+    service.uninstall(&[Agent::Claude], false).unwrap();
+    let c: serde_json::Value = serde_json::from_slice(&fs::read(&claude).unwrap()).unwrap();
+    assert!(c.get("statusLine").is_none());
+    assert_eq!(c["theme"], "dark");
 }

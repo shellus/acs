@@ -97,6 +97,14 @@ impl Paths {
             ),
         }
     }
+    /// 承载 `statusLine` 的客户端设置文件；Codex 没有命令式状态栏。
+    pub fn settings(&self, agent: impl Into<Client>) -> Option<PathBuf> {
+        match agent.into() {
+            Client::Claude => Some(self.roots.claude.join("settings.json")),
+            Client::Antigravity => Some(self.gemini.join("antigravity-cli/settings.json")),
+            Client::Codex => None,
+        }
+    }
     /// 高于目标 `skills` 根目录优先级的历史/遗留目录；其中与受管项同名的非受管副本会遮蔽最新版本。
     pub fn shadow_skill_roots(&self, agent: impl Into<Client>) -> Vec<PathBuf> {
         match agent.into() {
