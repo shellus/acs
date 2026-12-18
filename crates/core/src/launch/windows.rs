@@ -1,4 +1,4 @@
-use super::Plan;
+use super::{Plan, ProcessInfo};
 use crate::Agent;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,8 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 const TH32CS_SNAPPROCESS: u32 = 0x00000002;
 const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
 const ERROR_NO_MORE_FILES: i32 = 18;
+const PROCESS_TERMINATE: u32 = 0x0001;
+const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 
 #[repr(C)]
 struct ProcessEntry32W {
@@ -40,6 +42,73 @@ extern "system" {
     fn Process32FirstW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
     fn Process32NextW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
     fn CloseHandle(h_object: *mut c_void) -> i32;
+    fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> *mut c_void;
+    fn TerminateProcess(process: *mut c_void, exit_code: u32) -> i32;
+    fn GetProcessTimes(
+        process: *mut c_void,
+        creation: *mut FileTime,
+        exit: *mut FileTime,
+        kernel: *mut FileTime,
+        user: *mut FileTime,
+    ) -> i32;
+    fn QueryFullProcessImageNameW(
+        process: *mut c_void,
+        flags: u32,
+        exe_name: *mut u16,
+        size: *mut u32,
+    ) -> i32;
+}
+
+/// 进程完整路径与创建时间（FILETIME）；无权限（如系统进程）时返回 None。
+fn process_details(pid: u32) -> (Option<PathBuf>, Option<u64>) {
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return (None, None);
+    }
+    let _guard = HandleGuard(handle);
+    let mut buffer = vec![0u16; 32768];
+    let mut size = buffer.len() as u32;
+    let path = (unsafe { QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size) }
+        != 0)
+        .then(|| PathBuf::from(OsString::from_wide(&buffer[..size as usize])));
+    let mut times = [
+        FileTime { low: 0, high: 0 },
+        FileTime { low: 0, high: 0 },
+        FileTime { low: 0, high: 0 },
+        FileTime { low: 0, high: 0 },
+    ];
+    let [creation, exit, kernel, user] = &mut times;
+    let start = (unsafe { GetProcessTimes(handle, creation, exit, kernel, user) } != 0)
+        .then(|| (u64::from(creation.high) << 32) | u64::from(creation.low));
+    (path, start)
+}
+
+#[repr(C)]
+struct FileTime {
+    low: u32,
+    high: u32,
+}
+
+/// 已安装 MSIX 包的包族（`<包名>_<发布者 ID>`），用于匹配任意版本的包目录。
+pub(super) fn package_families(agent: Agent) -> Vec<String> {
+    let mut families: Vec<String> = installed_packages(agent)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|package| package.family)
+        .collect();
+    families.dedup();
+    families
+}
+
+pub(super) fn terminate(pid: u32) {
+    let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+    if handle.is_null() {
+        return;
+    }
+    let _guard = HandleGuard(handle);
+    unsafe {
+        TerminateProcess(handle, 1);
+    }
 }
 
 struct HandleGuard(*mut c_void);
@@ -51,7 +120,7 @@ impl Drop for HandleGuard {
     }
 }
 
-pub(super) fn running_processes() -> Result<Vec<(u32, String)>> {
+pub(super) fn running_processes() -> Result<Vec<ProcessInfo>> {
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snapshot.is_null() || snapshot == INVALID_HANDLE_VALUE {
         return Err(std::io::Error::last_os_error()).context("创建 Windows 进程快照失败");
@@ -86,7 +155,14 @@ pub(super) fn running_processes() -> Result<Vec<(u32, String)>> {
         let name = OsString::from_wide(&entry.sz_exe_file[..length])
             .to_string_lossy()
             .into_owned();
-        list.push((entry.th32_process_id, name));
+        let (path, start) = process_details(entry.th32_process_id);
+        list.push(ProcessInfo {
+            pid: entry.th32_process_id,
+            ppid: entry.th32_parent_process_id,
+            name,
+            path,
+            start,
+        });
         if unsafe { Process32NextW(snapshot, &mut entry) } == 0 {
             let error = std::io::Error::last_os_error();
             if error.raw_os_error() == Some(ERROR_NO_MORE_FILES) {

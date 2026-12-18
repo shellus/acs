@@ -1371,13 +1371,18 @@ fn antigravity_guard_external_change_rollback_and_global_id_uniqueness() {
         data: Mutex::new(Some(sample_ag_cred("one@example.com", "example-secret-1"))),
         fail_write: AtomicBool::new(false),
     });
-    let running = Arc::new(AtomicBool::new(false));
-    let running_flag = running.clone();
+    let quit_fails = Arc::new(AtomicBool::new(false));
+    let quits = Arc::new(Mutex::new(Vec::new()));
+    let (fail_flag, quit_log) = (quit_fails.clone(), quits.clone());
     let store = Store::new(Roots::under(dir.path()))
         .with_antigravity_backend(backend.clone())
-        .with_antigravity_guard(move || {
-            if running_flag.load(Ordering::SeqCst) {
-                anyhow::bail!("检测到 Antigravity.exe 正在运行，已阻止修改凭据");
+        .with_force_quit(move |scope| {
+            assert!(scope.desktop && scope.cli);
+            quit_log.lock().unwrap().push(scope.client);
+            if fail_flag.load(Ordering::SeqCst) {
+                anyhow::bail!(
+                    "无法强制退出 Antigravity 桌面版与 agy CLI：agy（PID 1）仍在运行，已阻止继续"
+                );
             }
             Ok(())
         });
@@ -1404,15 +1409,17 @@ fn antigravity_guard_external_change_rollback_and_global_id_uniqueness() {
         .save_client(&session.view().revision, &d, Client::Antigravity)
         .unwrap();
 
-    // 仅修改代理不改动凭据时，即使进程在运行也允许保存代理。
-    running.store(true, Ordering::SeqCst);
+    // 选中账号与活动凭据一致、仅修改代理不改动凭据时，都不结束任何客户端。
+    assert!(quits.lock().unwrap().is_empty());
     let mut proxy_only = view.draft.clone();
     proxy_only.set_client_proxy(Client::Antigravity, "http://127.0.0.1:7890".into());
     let view = session
         .save_client(&view.revision, &proxy_only, Client::Antigravity)
         .unwrap();
+    assert!(quits.lock().unwrap().is_empty());
 
-    // 切换账号需要修改凭据：进程运行中（或检测失败 fail-closed）必须阻止保存，原凭据与库不变。
+    // 切换账号需要修改凭据：强制退出失败（仍在运行或检测失败）必须阻止保存，原凭据与库不变。
+    quit_fails.store(true, Ordering::SeqCst);
     let before_snap = store.snapshot().unwrap();
     let mut switch = view.draft.clone();
     switch.antigravity.select(id2.clone());
@@ -1420,11 +1427,15 @@ fn antigravity_guard_external_change_rollback_and_global_id_uniqueness() {
         .save_client(&view.revision, &switch, Client::Antigravity)
         .err()
         .unwrap();
-    assert!(err.to_string().contains("正在运行"), "{err:#}");
+    assert!(err.to_string().contains("仍在运行"), "{err:#}");
     assert_eq!(store.snapshot().unwrap(), before_snap);
+    assert_eq!(
+        quits.lock().unwrap().drain(..).collect::<Vec<_>>(),
+        vec![Client::Antigravity]
+    );
 
-    // 退出后凭据写入失败：阻止保存且 profiles.json 未被改写。
-    running.store(false, Ordering::SeqCst);
+    // 强制退出成功但凭据写入失败：阻止保存且 profiles.json 未被改写。
+    quit_fails.store(false, Ordering::SeqCst);
     backend.fail_write.store(true, Ordering::SeqCst);
     let err = session
         .save_client(&view.revision, &switch, Client::Antigravity)

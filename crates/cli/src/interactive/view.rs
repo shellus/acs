@@ -247,7 +247,7 @@ pub(super) fn draw(f: &mut Frame, app: &App) {
                 let caps = app.client.capabilities();
                 if !caps.cli_launch && caps.desktop_launch {
                     format!(
-                        "启动 {} 桌面版？\n若已在运行请先完全退出，否则代理设置不会生效。\nEnter / y 启动；n / Esc 返回。",
+                        "启动 {} 桌面版？\n已在运行的桌面版会被强制退出后重新启动。\nEnter / y 启动；n / Esc 返回。",
                         app.client.label()
                     )
                 } else if cfg!(target_os = "linux") {
@@ -388,7 +388,7 @@ fn antigravity_empty_detail(f: &mut Frame, area: Rect, app: &App) {
         ]),
         Line::from(vec![
             Span::styled("凭据范围：", accent()),
-            Span::raw("桌面版与 agy CLI 共用登录凭据；切换前请先完全退出 Antigravity 与 agy"),
+            Span::raw("桌面版与 agy CLI 共用登录凭据；切换时自动强制退出 Antigravity 与 agy"),
         ]),
         Line::from(vec![
             Span::styled("HTTP 代理：", accent()),
@@ -538,7 +538,7 @@ fn detail(f: &mut Frame, area: Rect, app: &App) {
             ),
             (
                 "凭据范围",
-                "桌面版与 agy CLI 共用；切换或保存需先完全退出 Antigravity 与 agy".into(),
+                "桌面版与 agy CLI 共用；切换凭据时自动强制退出 Antigravity 与 agy".into(),
             ),
             (
                 "桌面代理",

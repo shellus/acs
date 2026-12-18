@@ -120,13 +120,15 @@ impl Roots {
         }
     }
 }
-type GuardFn = Arc<dyn Fn() -> Result<()> + Send + Sync>;
+type QuitFn = Arc<dyn Fn(crate::launch::QuitScope) -> Result<()> + Send + Sync>;
+type RestartFn = Arc<dyn Fn() -> Result<()> + Send + Sync>;
 
 #[derive(Clone)]
 pub struct Store {
     pub roots: Roots,
     antigravity_backend: Arc<dyn CredentialBackend>,
-    antigravity_guard: GuardFn,
+    force_quit: QuitFn,
+    restart_codex_daemon: RestartFn,
 }
 impl Store {
     /// 基于显式 `Roots` 构造隔离存储（测试与 `--root` 入口使用，不接触系统凭据管理器与真实进程）。
@@ -137,7 +139,8 @@ impl Store {
         Self {
             roots,
             antigravity_backend: backend,
-            antigravity_guard: Arc::new(|| Ok(())),
+            force_quit: Arc::new(|_| Ok(())),
+            restart_codex_daemon: Arc::new(|| Ok(())),
         }
     }
     /// 发现本机配置目录。未设置 `ACS_ANTIGRAVITY_DIR` 时连接系统凭据存储并检查 Antigravity / agy 进程；
@@ -148,25 +151,41 @@ impl Store {
         if isolated {
             return Ok(Self::new(roots));
         }
+        let (quit_roots, daemon_roots) = (roots.clone(), roots.clone());
         Ok(Self {
             roots,
             antigravity_backend: Arc::new(SystemCredentialBackend),
-            antigravity_guard: Arc::new(crate::launch::check_antigravity_and_cli_not_running),
+            force_quit: Arc::new(move |scope| crate::launch::force_quit_scope(scope, &quit_roots)),
+            restart_codex_daemon: Arc::new(move || {
+                crate::codex_daemon::restart(&daemon_roots).map(|_| ())
+            }),
         })
     }
     pub fn with_antigravity_backend(mut self, backend: Arc<dyn CredentialBackend>) -> Self {
         self.antigravity_backend = backend;
         self
     }
-    pub fn with_antigravity_guard(
+    pub fn with_force_quit(
         mut self,
-        guard: impl Fn() -> Result<()> + Send + Sync + 'static,
+        quit: impl Fn(crate::launch::QuitScope) -> Result<()> + Send + Sync + 'static,
     ) -> Self {
-        self.antigravity_guard = Arc::new(guard);
+        self.force_quit = Arc::new(quit);
         self
     }
-    pub fn check_antigravity_not_running(&self) -> Result<()> {
-        (self.antigravity_guard)()
+    pub fn with_codex_daemon_restart(
+        mut self,
+        restart: impl Fn() -> Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        self.restart_codex_daemon = Arc::new(restart);
+        self
+    }
+    /// 写入会影响运行中客户端的目标前强制退出该客户端（隔离 Store 为空操作）。
+    pub fn force_quit(&self, scope: crate::launch::QuitScope) -> Result<()> {
+        (self.force_quit)(scope)
+    }
+    /// 重启正在运行的 Codex app-server daemon；未运行时不做任何事（隔离 Store 为空操作）。
+    pub fn restart_codex_daemon(&self) -> Result<()> {
+        (self.restart_codex_daemon)()
     }
     pub fn targets(&self) -> Vec<Target> {
         let r = &self.roots;

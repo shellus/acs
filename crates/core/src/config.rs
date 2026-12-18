@@ -1,6 +1,11 @@
 use crate::{
     antigravity, claude, codex,
-    storage::{revision, Roots, Snapshot, Store, LIBRARY},
+    launch::QuitScope,
+    storage::{
+        revision, Roots, Snapshot, Store, ANTIGRAVITY_CREDENTIAL, CLAUDE_ACCOUNT,
+        CLAUDE_CREDENTIALS, CLAUDE_SETTINGS, CODEX_AUTH, CODEX_CONFIG, CODEX_ENV, DESKTOP_META,
+        DESKTOP_MODE, DESKTOP_PROFILE, LIBRARY,
+    },
 };
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -750,7 +755,7 @@ impl Session {
             draft.select(id.into());
             let mut after = self.baseline.clone();
             let mut hints = Vec::new();
-            if let Err(e) = antigravity::apply(&mut after, &self.baseline, &mut draft, &|| Ok(())) {
+            if let Err(e) = antigravity::apply(&mut after, &self.baseline, &mut draft) {
                 hints.push(format!("{e:#}"));
             }
             return hints;
@@ -845,8 +850,7 @@ impl Session {
             claude::apply(&mut after, &self.baseline, &mut draft.claude)?;
         }
         if antigravity_changed || client.is_none_or(|c| c == Client::Antigravity) {
-            let guard = || self.store.check_antigravity_not_running();
-            antigravity::apply(&mut after, &self.baseline, &mut draft.antigravity, &guard)?;
+            antigravity::apply(&mut after, &self.baseline, &mut draft.antigravity)?;
         }
         after[LIBRARY] = Some(serde_json::to_vec_pretty(&Libraries {
             codex: draft.codex.library.clone(),
@@ -854,7 +858,14 @@ impl Session {
             antigravity: draft.antigravity.clone(),
         })?);
         let daemon_inputs_changed = crate::codex_daemon::inputs_changed(&self.baseline, &after)?;
+        // 运行中的客户端会继续使用旧凭据或回写刷新后的旧令牌，写盘前强制退出受影响的客户端。
+        for scope in affected_scopes(&self.baseline, &after) {
+            self.store.force_quit(scope)?;
+        }
         self.store.commit(&self.baseline, &after)?;
+        // daemon 由官方命令重启；重启失败时保留提示，由界面提供手动重启。
+        let daemon_inputs_changed =
+            daemon_inputs_changed && self.store.restart_codex_daemon().is_err();
         self.baseline = after;
         self.original = draft;
         Ok(View {
@@ -919,6 +930,30 @@ impl Session {
             }
         }
     }
+}
+
+/// 本次写入会影响的运行中客户端：Codex 桌面版与 CLI 共用 config.toml / auth.json / .env；
+/// Claude Code CLI 读取 settings.json / .credentials.json / ~/.claude.json，Claude 桌面版只读取 Claude-3p 配置；
+/// Antigravity 桌面版与 agy 共用登录凭据。
+fn affected_scopes(baseline: &Snapshot, after: &Snapshot) -> Vec<QuitScope> {
+    let changed = |targets: &[usize]| targets.iter().any(|&i| baseline[i] != after[i]);
+    let codex = changed(&[CODEX_CONFIG, CODEX_AUTH, CODEX_ENV]);
+    let claude_cli = changed(&[CLAUDE_SETTINGS, CLAUDE_CREDENTIALS, CLAUDE_ACCOUNT]);
+    let claude_desktop = changed(&[DESKTOP_MODE, DESKTOP_META, DESKTOP_PROFILE]);
+    let antigravity = changed(&[ANTIGRAVITY_CREDENTIAL]);
+    [
+        (Client::Codex, codex, codex),
+        (Client::Claude, claude_desktop, claude_cli),
+        (Client::Antigravity, antigravity, antigravity),
+    ]
+    .into_iter()
+    .filter(|&(_, desktop, cli)| desktop || cli)
+    .map(|(client, desktop, cli)| QuitScope {
+        client,
+        desktop,
+        cli,
+    })
+    .collect()
 }
 
 fn libraries(baseline: &Snapshot) -> Result<Libraries> {
@@ -1024,4 +1059,52 @@ pub fn proxy_env(original: &str, proxy: &str) -> Result<String> {
     clean.push_str(end);
     clean.push_str(nl);
     Ok(clean)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::TARGETS;
+
+    #[test]
+    fn affected_scopes_follow_what_each_client_reads() {
+        let baseline: Snapshot = vec![None; TARGETS];
+        let with = |targets: &[usize]| {
+            let mut after = baseline.clone();
+            for &i in targets {
+                after[i] = Some(b"example".to_vec());
+            }
+            affected_scopes(&baseline, &after)
+        };
+        let scope = |client, desktop, cli| QuitScope {
+            client,
+            desktop,
+            cli,
+        };
+        assert!(with(&[]).is_empty());
+        assert!(with(&[LIBRARY]).is_empty());
+        assert_eq!(with(&[CODEX_ENV]), vec![scope(Client::Codex, true, true)]);
+        // Claude Code CLI 与桌面版读取不同文件，分别结束。
+        assert_eq!(
+            with(&[CLAUDE_SETTINGS, CLAUDE_CREDENTIALS]),
+            vec![scope(Client::Claude, false, true)]
+        );
+        assert_eq!(
+            with(&[DESKTOP_MODE]),
+            vec![scope(Client::Claude, true, false)]
+        );
+        assert_eq!(
+            with(&[
+                CODEX_AUTH,
+                CLAUDE_ACCOUNT,
+                DESKTOP_PROFILE,
+                ANTIGRAVITY_CREDENTIAL
+            ]),
+            vec![
+                scope(Client::Codex, true, true),
+                scope(Client::Claude, true, true),
+                scope(Client::Antigravity, true, true),
+            ]
+        );
+    }
 }

@@ -621,12 +621,7 @@ fn clear_selected_auth(config: &mut Antigravity) {
     }
 }
 
-pub fn apply(
-    after: &mut Snapshot,
-    baseline: &Snapshot,
-    draft: &mut Antigravity,
-    check_not_running: &dyn Fn() -> Result<()>,
-) -> Result<()> {
+pub fn apply(after: &mut Snapshot, baseline: &Snapshot, draft: &mut Antigravity) -> Result<()> {
     draft.proxy_url = normalize_proxy(&draft.proxy_url)?;
     draft.validate()?;
     if draft.official_accounts.is_empty() {
@@ -646,9 +641,6 @@ pub fn apply(
         }
         None => None,
     };
-    if desired != baseline[ANTIGRAVITY_CREDENTIAL] {
-        check_not_running()?;
-    }
     after[ANTIGRAVITY_CREDENTIAL] = desired;
     Ok(())
 }
@@ -832,7 +824,7 @@ mod tests {
             ..Default::default()
         };
         let mut after = baseline.clone();
-        apply(&mut after, &baseline, &mut draft, &|| Ok(())).unwrap();
+        apply(&mut after, &baseline, &mut draft).unwrap();
         assert_eq!(
             after[ANTIGRAVITY_CREDENTIAL].as_deref(),
             Some(cred.as_slice())
@@ -852,7 +844,7 @@ mod tests {
         });
         draft.selected_official = "bbbbbbbb".into();
         let mut after = baseline.clone();
-        apply(&mut after, &baseline, &mut draft, &|| Ok(())).unwrap();
+        apply(&mut after, &baseline, &mut draft).unwrap();
         assert_eq!(after[ANTIGRAVITY_CREDENTIAL], None);
         assert!(draft.official_accounts[1].official_auth.is_none());
         assert!(draft.official_accounts[0].official_auth.is_some());

@@ -35,11 +35,11 @@ Codex 可通过官方客户端或 acs CLI 的回调 URL 流程登录，刷新和
 
 官方账号的 HTTP 代理按客户端设置，同一客户端的官方账号共用；自定义 API 的代理按配置单独设置，部署在海外的中转站等需要代理时填写，留空直连。生效的代理只影响新启动客户端、子进程和读取同一配置的 CLI，不修改系统代理或父终端环境。Codex 的代理写在 `.env` 的托管区块，Claude 的代理写在 `settings.json` 的 `ANTHROPIC_*` 同级环境变量。当前模式的代理为空时，仅移除管理的键，原有内容保留；原有代理变量仍可能生效。
 
-Claude 桌面版不读取 `settings.json` 的 `ANTHROPIC_*`，自定义 API 通过它的第三方推理（3P）配置生效：保存时写入 acs 自己的 `configLibrary` 条目，设为 `appliedId`，并把 `deploymentMode` 设为 `3p`。切回官方账号时 `deploymentMode` 改为 `1p`，移除 acs 条目及其连接字段，保留用户在桌面版里添加的条目和其他键；从未使用过 3P 时不创建桌面版文件。桌面版只接受 `claude-*` 形式的模型名：配置了这类模型名时只向桌面版提供该模型；留空时由中转站的 `/v1/models` 提供列表（桌面版会滤掉非 Claude 名称）；填了其他模型名（如 gemini）时启动桌面版报错并阻止启动，Claude Code CLI 不受影响。官方模式由桌面版自己登录 claude.ai，与 `.credentials.json` 无关，所在地区受限时需要设置官方代理。桌面版只在启动时读取配置，已在运行时需完全退出后再点“启动”。
+Claude 桌面版不读取 `settings.json` 的 `ANTHROPIC_*`，自定义 API 通过它的第三方推理（3P）配置生效：保存时写入 acs 自己的 `configLibrary` 条目，设为 `appliedId`，并把 `deploymentMode` 设为 `3p`。切回官方账号时 `deploymentMode` 改为 `1p`，移除 acs 条目及其连接字段，保留用户在桌面版里添加的条目和其他键；从未使用过 3P 时不创建桌面版文件。桌面版只接受 `claude-*` 形式的模型名：配置了这类模型名时只向桌面版提供该模型；留空时由中转站的 `/v1/models` 提供列表（桌面版会滤掉非 Claude 名称）；填了其他模型名（如 gemini）时启动桌面版报错并阻止启动，Claude Code CLI 不受影响。官方模式由桌面版自己登录 claude.ai，与 `.credentials.json` 无关，所在地区受限时需要设置官方代理。桌面版只在启动时读取配置，保存改动其配置或点击“启动”时，acs 会先强制退出已在运行的桌面版。
 
 Codex 桌面版在自定义 API 模式直连时阻断 Electron 外壳的 OpenAI 云端域名，避免请求长时间卡住；该配置设置了代理时改为通过代理访问，不再阻断。
 
-Antigravity 作为与 Codex、Claude 并列的第三个客户端，提供官方账号管理与切换、独立 HTTP 代理设置与桌面版启动三项能力，不提供自定义 API、内置 OAuth、历史修复或下载入口。Antigravity 桌面版与 `agy` CLI 共用系统凭据存储（Windows 凭据管理器、macOS Keychain；Linux 与 agy 一致，`~/.gemini/antigravity-cli/` 下的回退文件已存在或无可用 Secret Service 时读写文件，否则使用 Secret Service）。agy 1.6 起凭据分旧登录与统一登录两个槽位，由 unified session 标记决定 agy 读取哪一个；acs 切换到旧登录账号时写入旧槽位并删除标记，切换到统一登录账号时写入统一槽位并创建标记，两种凭据不能互换槽位。在 acs 中添加新账号并保存时，若当前登录尚未归属任何已保存账号，会直接归属到新账号而不清空；否则清空活动凭据，随后在 Antigravity 桌面版或终端运行 `agy` 登录，再次打开或重新读取时 acs 会自动将该凭据归属到当前选中账号；切换到其他已登录账号并保存即可恢复对应快照，同步作用于桌面版与 `agy` CLI。修改或切换凭据前须先完全退出 Antigravity 桌面版（含托盘与后台进程）与 `agy` CLI，进程仍在运行或检测失败时会阻止修改。代理非空时，启动桌面版同时注入 `--proxy-server` 与 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`（覆盖 `localhost,127.0.0.1,::1`）及 `NODE_USE_ENV_PROXY=1`；代理留空时两者都不注入。该代理仅用于从 acs 启动桌面版，不影响 `agy` CLI；acs 不借用 Codex 或 Claude 的代理，也不修改系统代理或用户环境变量。若 Antigravity 已在运行，点击“启动”不会停止它，而是提示先完全退出再启动。
+Antigravity 作为与 Codex、Claude 并列的第三个客户端，提供官方账号管理与切换、独立 HTTP 代理设置与桌面版启动三项能力，不提供自定义 API、内置 OAuth、历史修复或下载入口。Antigravity 桌面版与 `agy` CLI 共用系统凭据存储（Windows 凭据管理器、macOS Keychain；Linux 与 agy 一致，`~/.gemini/antigravity-cli/` 下的回退文件已存在或无可用 Secret Service 时读写文件，否则使用 Secret Service）。agy 1.6 起凭据分旧登录与统一登录两个槽位，由 unified session 标记决定 agy 读取哪一个；acs 切换到旧登录账号时写入旧槽位并删除标记，切换到统一登录账号时写入统一槽位并创建标记，两种凭据不能互换槽位。在 acs 中添加新账号并保存时，若当前登录尚未归属任何已保存账号，会直接归属到新账号而不清空；否则清空活动凭据，随后在 Antigravity 桌面版或终端运行 `agy` 登录，再次打开或重新读取时 acs 会自动将该凭据归属到当前选中账号；切换到其他已登录账号并保存即可恢复对应快照，同步作用于桌面版与 `agy` CLI。修改或切换凭据时，acs 会在写入前直接强制退出 Antigravity 桌面版（含托盘与后台进程）与 `agy` CLI，不提示；强制退出失败或检测失败时阻止修改。对话由客户端自身保存，重新打开后可继续。代理非空时，启动桌面版同时注入 `--proxy-server` 与 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`（覆盖 `localhost,127.0.0.1,::1`）及 `NODE_USE_ENV_PROXY=1`；代理留空时两者都不注入。该代理仅用于从 acs 启动桌面版，不影响 `agy` CLI；acs 不借用 Codex 或 Claude 的代理，也不修改系统代理或用户环境变量。若 Antigravity 已在运行，点击“启动”会先强制退出它与 agy 再启动。
 
 窗口尺寸、位置和最大化状态在退出时记住，下次打开按记住的几何还原；记住的位置不在任何显示器上时改由系统摆放。最大化或最小化期间的尺寸不覆盖手动调整过的还原尺寸。
 
@@ -142,7 +142,7 @@ acs run --dry-run
 acs run --executable /path/to/codex -- --help
 ```
 
-`run --dry-run` 只输出计划，不启动。Linux CLI 不添加 Electron 域名参数；`run --desktop` 只在 GUI 平台有意义。Antigravity 仅支持桌面版启动，`acs run --agent antigravity` 与追加 `--desktop` 均按桌面启动计划执行；启动前检测进程是否已在运行，已在运行时阻止启动。
+`run --dry-run` 只输出计划，不启动。Linux CLI 不添加 Electron 域名参数；`run --desktop` 只在 GUI 平台有意义。Antigravity 仅支持桌面版启动，`acs run --agent antigravity` 与追加 `--desktop` 均按桌面启动计划执行；启动前强制退出已在运行的 Antigravity 与 agy。
 
 完整编辑支持导出和应用：
 
@@ -171,7 +171,7 @@ acs restart-app-server --yes
 
 无终端时使用 `--yes`。acs 在当前生效的 `CODEX_HOME` 下用官方 `codex app-server daemon version` 确认托管 daemon 正在运行，再调用 `codex app-server daemon restart`。未运行时输出“未运行，无需重启”。VS Code 扩展和 Codex 桌面版内置进程由各自客户端管理。
 
-登录或保存实际改动活动凭据、Codex 生效配置或 `.env` 代理区块后，若检测到托管 daemon 仍在运行，GUI 显示确认框，TUI 按 `y` 或 Enter 重启、其他键跳过。CLI 只输出重启命令。跳过后已保存的配置继续保留。
+登录或保存实际改动活动凭据、Codex 生效配置或 `.env` 代理区块后，acs 会在写盘前强制退出 Codex 桌面版与 `codex` CLI（跳过调用 acs 的终端或 Agent 进程），写盘后若托管 daemon 正在运行则自动重启，不再询问。仅自动重启失败时，GUI 显示确认框，TUI 按 `y` 或 Enter 重启、其他键跳过，CLI 输出重启命令；已保存的配置继续保留。
 
 ### 跨机器复制自定义配置
 

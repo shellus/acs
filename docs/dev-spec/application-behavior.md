@@ -37,7 +37,7 @@ AGS 的环境管理职责已合并到共享核心，独立执行器退役；账�
 | 关闭 / 标题栏 / Esc | 共用确认，默认继续编辑，不撤销已保存配置 |
 | 修复 | 明确确认后备份和修复；不保存表单，不启动 |
 
-不使用自动启动、倒计时、全局空格或 Enter 默认启动，不停止既有客户端，也不添加启动器单实例锁。`operation.lock` 只串行化本工具写入，不阻止多个窗口打开。
+不使用自动启动、倒计时、全局空格或 Enter 默认启动，也不添加启动器单实例锁。保存改写运行中客户端读取的活动文件时，`Session::save_*` 在提交前按 `affected_scopes` 调用 `Store::force_quit(QuitScope)`：Codex 的 `config.toml` / `auth.json` / `.env` 结束桌面版与 CLI；Claude Code 的三个目标只结束 CLI，`Claude-3p` 三个目标只结束桌面版；Antigravity 凭据结束桌面版与 agy。“启动”同样先强制退出同一桌面版。`launch::force_quit_scope` 枚举进程的 PID、父 PID、名称、可执行文件路径与创建时间（Windows `CreateToolhelp32Snapshot` + `QueryFullProcessImageNameW` / `GetProcessTimes`，macOS `/bin/ps -A -o pid=,ppid=,comm=`，Linux `/proc/<pid>/exe` 与 `stat`）。桌面版按安装目录前缀（旧版 `AnthropicClaude` 目录、macOS `.app` 包）或 MSIX 包族 `<包名>_<发布者 ID>` 匹配，后者覆盖已安装更新但旧版本仍在运行的包目录；CLI 按 `codex` / `claude` 进程名匹配（仅 Windows 不区分大小写），只结束 CLI 时排除桌面版目录与包族（Windows 桌面版 `Claude.exe` 与 CLI 同名），并排除 `CODEX_HOME/packages/app-server-daemon`；Antigravity 按 `Antigravity`、`language_server`、`agy` 进程名匹配。匹配进程的子进程树一并结束（Codex 桌面版的 app-server 位于安装目录外），子进程创建时间早于父进程时视为 PID 复用而不纳入。跳过 acs 自身及祖先进程，直接硬结束（Windows `TerminateProcess`，Unix `SIGKILL`，避免进程退出时回写凭据），5 秒内仍有匹配进程或枚举失败时报错并阻止写盘或启动。隔离 `Store::new` 的强制退出与 daemon 重启均为空操作。`operation.lock` 只串行化本工具写入，不阻止多个窗口打开。
 
 窗口几何在移动和缩放时记入内存，退出时写 `acs/window.json`；最大化与最小化期间只更新最大化标记，保留手动调整过的还原尺寸。该文件不在目标文件基线内，不参与保存与启动校验，写失败只记日志。还原前核对可见显示器，窗口中心不落在任何显示器上时放弃记住的位置。
 
@@ -49,9 +49,9 @@ GUI 草稿同时持有 Codex、Claude 与 Antigravity 的草稿，切换客户�
 
 既有 `profiles.json` 不包含 `antigravity` 字段或仅包含 `proxy_url` 时默认按空账号列表读取。Antigravity 当前能力为 `official_accounts`、`proxy` 与 `desktop_launch`（不含 `custom_api`、`cli_launch`、`oauth_login`、`daemon_restart`、`history_repair`、`download_links`）：不具备的能力不在 GUI / TUI 中显示或放占位控件，CLI 对不支持的操作直接返回明确错误，不落到 Codex / Claude 逻辑。`import-custom` 保留本机 `antigravity` 段并把其账号 ID 纳入全局唯一检查，`export-custom` 不导出该段。
 
-Antigravity 桌面版（2.x）与 `agy` CLI 共用同一份 Go `codeassistclient` / `go-keyring` 登录凭据（`service = "gemini"`）。agy 1.6 起凭据分两个槽位：旧登录 `user = "antigravity"` 与统一登录 `user = "antigravity-unified"`（凭据 JSON 带 `"unified": true`），两者由不同 OAuth client 签发，把旧凭据标成 unified 会导致刷新返回 `unauthorized_client`。agy 只在 unified session 标记文件存在时读取统一槽位，否则读取旧槽位；标记在密钥环模式下为 `~/.gemini/antigravity-unified-session`，Linux 文件模式下为 `~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session`。`SlottedCredentialBackend` 按标记读取生效槽位；写入时按凭据的 `unified` 字段选择槽位，先写凭据再创建或删除标记；清除只作用于生效槽位，不读取、不改写未生效槽位（agy 自身可能清理未生效的统一槽位文件）。Windows 保存在凭据管理器通用凭据（`TargetName = "gemini:<user>"`、`UserName = "<user>"`，明文 UTF-8 JSON），macOS 保存在 Keychain 通用密码，值为 go-keyring 编码 `go-keyring-base64:<标准 base64 JSON>`（读取兼容旧版 `go-keyring-encoded:<hex>` 与无前缀原文；核心快照始终是解码后的 JSON，写回时按 base64 前缀格式编码，经 `/usr/bin/security -i` stdin `-X <hex>` 写入，token 不入命令行参数），Linux 与 agy 一致：回退文件 `~/.gemini/antigravity-cli/antigravity-oauth-token`、`antigravity-oauth-token-unified` 或文件模式标记（明文 JSON，0600）已存在，或无可用 Secret Service（无 `DBUS_SESSION_BUS_ADDRESS` 或无 `secret-tool`）时读写该文件，否则经 `secret-tool` 读写 D-Bus Secret Service。凭据访问通过可替换 `CredentialBackend` trait 抽象：`Store::new`（测试与 `--root`）和设置了 `ACS_ANTIGRAVITY_DIR` 的 GUI 自动化统一使用隔离文件后端 `credential.json` 与空进程检测，绝不触碰本机真实凭据管理器。凭据纳入 `Store::targets()`（`Lens::AntigravityCredential`），与 `profiles.json` 共享基线、外部修改检测、`operation.lock` 与失败逆序回滚；无账号时保存代理不触碰活动凭据；当活动凭据将发生变化时，核心通过可替换守卫校验 `Antigravity`、`language_server` 与 `agy` 均未运行（检测失败 fail-closed），避免与运行中进程冲突。凭据解析与写入错误严禁包含原始字节或 token。
+Antigravity 桌面版（2.x）与 `agy` CLI 共用同一份 Go `codeassistclient` / `go-keyring` 登录凭据（`service = "gemini"`）。agy 1.6 起凭据分两个槽位：旧登录 `user = "antigravity"` 与统一登录 `user = "antigravity-unified"`（凭据 JSON 带 `"unified": true`），两者由不同 OAuth client 签发，把旧凭据标成 unified 会导致刷新返回 `unauthorized_client`。agy 只在 unified session 标记文件存在时读取统一槽位，否则读取旧槽位；标记在密钥环模式下为 `~/.gemini/antigravity-unified-session`，Linux 文件模式下为 `~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session`。`SlottedCredentialBackend` 按标记读取生效槽位；写入时按凭据的 `unified` 字段选择槽位，先写凭据再创建或删除标记；清除只作用于生效槽位，不读取、不改写未生效槽位（agy 自身可能清理未生效的统一槽位文件）。Windows 保存在凭据管理器通用凭据（`TargetName = "gemini:<user>"`、`UserName = "<user>"`，明文 UTF-8 JSON），macOS 保存在 Keychain 通用密码，值为 go-keyring 编码 `go-keyring-base64:<标准 base64 JSON>`（读取兼容旧版 `go-keyring-encoded:<hex>` 与无前缀原文；核心快照始终是解码后的 JSON，写回时按 base64 前缀格式编码，经 `/usr/bin/security -i` stdin `-X <hex>` 写入，token 不入命令行参数），Linux 与 agy 一致：回退文件 `~/.gemini/antigravity-cli/antigravity-oauth-token`、`antigravity-oauth-token-unified` 或文件模式标记（明文 JSON，0600）已存在，或无可用 Secret Service（无 `DBUS_SESSION_BUS_ADDRESS` 或无 `secret-tool`）时读写该文件，否则经 `secret-tool` 读写 D-Bus Secret Service。凭据访问通过可替换 `CredentialBackend` trait 抽象：`Store::new`（测试与 `--root`）和设置了 `ACS_ANTIGRAVITY_DIR` 的 GUI 自动化统一使用隔离文件后端 `credential.json` 与空进程检测，绝不触碰本机真实凭据管理器。凭据纳入 `Store::targets()`（`Lens::AntigravityCredential`），与 `profiles.json` 共享基线、外部修改检测、`operation.lock` 与失败逆序回滚；无账号时保存代理不触碰活动凭据；当活动凭据将发生变化时，提交前强制退出 `Antigravity`、`language_server` 与 `agy`（失败时 fail-closed），避免运行中进程继续使用或回写旧凭据。凭据解析与写入错误严禁包含原始字节或 token。
 
-统一启动管线由 `Session::launch_for` 与 `launch::Launch` 驱动，启动 Antigravity 前校验活动凭据与当前选中账号快照一致，共用 `apply_proxy` 将校验后的代理注入 `Plan`：Antigravity 代理非空时同时传递 `--proxy-server=<proxy>` 与 `proxy_variables`（`HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`、`NO_PROXY=localhost,127.0.0.1,::1`、`NODE_USE_ENV_PROXY=1`），代理为空时两者均不添加；不修改父进程环境或系统代理，也不影响 `agy` CLI。Antigravity 仅支持桌面版启动，`Launch::plan` 拒绝非桌面模式。启动前执行进程运行检测（Windows 通过 `CreateToolhelp32Snapshot`/`Process32FirstW`/`Process32NextW`，macOS 通过 `/bin/ps -A -o pid=,comm=`，Linux 读取 `/proc/<pid>/exe` 回退 `comm`，均排除自身 PID）：若目标进程已在运行，不停止它并阻止启动；若运行检测本身失败，采取 fail-closed 策略阻止启动并报错，避免已运行的 Electron 单实例静默忽略新代理参数且让 GUI 误退出。
+统一启动管线由 `Session::launch_for` 与 `launch::Launch` 驱动，启动 Antigravity 前校验活动凭据与当前选中账号快照一致，共用 `apply_proxy` 将校验后的代理注入 `Plan`：Antigravity 代理非空时同时传递 `--proxy-server=<proxy>` 与 `proxy_variables`（`HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`、`NO_PROXY=localhost,127.0.0.1,::1`、`NODE_USE_ENV_PROXY=1`），代理为空时两者均不添加；不修改父进程环境或系统代理，也不影响 `agy` CLI。Antigravity 仅支持桌面版启动，`Launch::plan` 拒绝非桌面模式。启动前先强制退出已在运行的 Antigravity、`language_server`、`agy` 及目标可执行文件进程；强制退出失败或运行检测本身失败时，采取 fail-closed 策略阻止启动并报错，避免已运行的 Electron 单实例静默忽略新代理参数且让 GUI 误退出。
 
 快照包含目标文件原始字节和缺失状态，revision 使用长度分隔的 SHA-256。保存前整体核对，并在逐文件替换前再次核对。同目录临时文件 flush/sync 后原子替换，失败逆序恢复。外部再次改变已写文件时不覆盖，报告回滚错误。
 
@@ -87,9 +87,9 @@ LoginRoute 使用 reqwest 同一 hyper-util Matcher 解析并冻结默认传输�
 
 ## Codex app-server daemon
 
-核心在保存事务中比较活动认证的 JSON 值、Codex 配置的 TOML 值和托管代理区块的文件变化。事务成功后才检查重启提示。配置库独有变更、格式调整和幂等保存不触发提示。
+核心在保存事务中比较活动认证的 JSON 值、Codex 配置的 TOML 值和托管代理区块的文件变化。事务成功后若这些输入有变化，自动调用 `Store::restart_codex_daemon`（运行中才重启，未运行不做任何事）；重启失败时才返回重启提示，由界面提供手动重启。配置库独有变更、格式调整和幂等保存不触发重启。
 
-核心通过当前 Codex 配置目录的控制套接字和官方 `daemon version` JSON 识别运行中的托管实例。接到明确重启请求后重新检测，再调用官方 `daemon restart`。官方命令未提供原子的“仅运行时重启”参数，探测和调用之间应避免其他工具同时停止 daemon。acs 不向 Codex 进程发信号。
+核心通过当前 Codex 配置目录的控制套接字和官方 `daemon version` JSON 识别运行中的托管实例。接到明确重启请求后重新检测，再调用官方 `daemon restart`。官方命令未提供原子的“仅运行时重启”参数，探测和调用之间应避免其他工具同时停止 daemon。daemon 进程不在保存前的强制退出范围内，只通过官方命令重启。
 
 ## 数据迁移
 
@@ -122,7 +122,7 @@ CI 在三个系统运行核心/CLI 回归，构建 Windows/macOS GUI。构建和
 
 优先直接启动已登记的 Codex EXE。仅当该 EXE 返回拒绝访问时，通过 Windows PowerShell 的 `Invoke-CommandInDesktopPackage` 在对应商店包上下文中创建进程；GUI 与 CLI `run --desktop` 共用实现。普通 CLI 进程不走此回退。
 
-包激活不会继承调用者环境，因此辅助进程从临时请求文件恢复完整子进程环境，应用启动计划中的变量覆盖与删除，并原样传递参数和工作目录。只有目标进程创建成功并返回 PID 后才视为启动请求成功；失败或等待确认超时保留配置窗口。临时文件在请求结束后清理，不修改系统权限、用户环境变量或商店包文件，不停止已有客户端，也不使用 Explorer 激活回退。
+包激活不会继承调用者环境，因此辅助进程从临时请求文件恢复完整子进程环境，应用启动计划中的变量覆盖与删除，并原样传递参数和工作目录。只有目标进程创建成功并返回 PID 后才视为启动请求成功；失败或等待确认超时保留配置窗口。临时文件在请求结束后清理，不修改系统权限、用户环境变量或商店包文件，辅助进程本身不结束已有客户端（启动前的强制退出由 `launch::force_quit_client` 完成），也不使用 Explorer 激活回退。
 
 Windows 常规测试验证参数转义、环境传递、父环境不变和目标进程创建失败。有 Codex 商店包的机器可运行 `cargo test -p acs-core --locked installed_package_preserves_launch_environment -- --ignored`，通过隔离探针验证真实包上下文中的两种模式与失败回传；探针不读取真实用户配置。该检查验证启动链路，不代表真实账号联网成功。
 

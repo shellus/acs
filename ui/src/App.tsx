@@ -672,7 +672,7 @@ export default function App() {
                         </strong>
                         <p>
                           {agProfile.official_auth
-                            ? "已保存本地凭据；桌面版与 agy CLI 共用，切换前请先完全退出两者。"
+                            ? "已保存本地凭据；桌面版与 agy CLI 共用，切换时会自动强制退出两者。"
                             : "保存后在桌面版或终端运行 agy 登录（桌面版与 agy CLI 共用凭据）。"}
                         </p>
                       </div>
@@ -694,7 +694,7 @@ export default function App() {
                   <div className="field wide client-note">
                     <span>启动说明</span>
                     <p>
-                      启动桌面版时注入 <code>--proxy-server</code> 与代理环境变量（<code>NO_PROXY</code> 覆盖本机回环）；若 Antigravity 或 agy 已在运行，请先完全退出再切换账号或启动。
+                      启动桌面版时注入 <code>--proxy-server</code> 与代理环境变量（<code>NO_PROXY</code> 覆盖本机回环）；切换账号时自动强制退出 Antigravity 与 agy，启动时强制退出已在运行的桌面版后重新启动。
                     </p>
                   </div>
                 </div>
