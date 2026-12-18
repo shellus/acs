@@ -419,14 +419,22 @@ fn running_processes() -> Result<Vec<ProcessInfo>> {
                 continue;
             };
             let ppid = rest.trim().parse::<u32>().unwrap_or(0);
-            let comm = comm.trim();
-            let path = Path::new(comm);
-            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            let comm = Path::new(comm.trim());
+            // `comm` 可能是相对的 argv[0]；可执行文件绝对路径以 proc_pidpath 为准。
+            let path =
+                macos_process_path(pid).or_else(|| comm.is_absolute().then(|| comm.to_path_buf()));
+            let name = path
+                .as_deref()
+                .unwrap_or(comm)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_owned);
+            if let Some(name) = name {
                 list.push(ProcessInfo {
                     pid,
                     ppid,
-                    name: name.to_owned(),
-                    path: path.is_absolute().then(|| path.to_path_buf()),
+                    name,
+                    path,
                     start: None,
                 });
             }
@@ -481,6 +489,18 @@ fn running_processes() -> Result<Vec<ProcessInfo>> {
     {
         bail!("当前平台不支持检查进程运行状态")
     }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_process_path(pid: u32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    extern "C" {
+        fn proc_pidpath(pid: i32, buffer: *mut std::ffi::c_void, size: u32) -> i32;
+    }
+    const PROC_PIDPATHINFO_MAXSIZE: usize = 4096;
+    let mut buffer = vec![0u8; PROC_PIDPATHINFO_MAXSIZE];
+    let len = unsafe { proc_pidpath(pid as i32, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+    (len > 0).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(&buffer[..len as usize])))
 }
 
 /// 强制结束进程；进程已退出或无权限时忽略，由调用方重新枚举确认结果。
