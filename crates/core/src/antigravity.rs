@@ -6,10 +6,12 @@ use anyhow::{bail, Context, Result};
 use serde_json::Value;
 use std::path::PathBuf;
 
-/// Antigravity 桌面版与 agy CLI 共用的系统密钥环服务与账号名（`zalando/go-keyring` 约定）。
-/// Windows 凭据管理器中对应 `TargetName = "gemini:antigravity"`、`UserName = "antigravity"`。
+/// Antigravity 桌面版与 agy CLI 共用的系统密钥环服务名（`zalando/go-keyring` 约定）。
 pub const KEYRING_SERVICE: &str = "gemini";
-pub const KEYRING_USER: &str = "antigravity";
+/// agy 1.6 起凭据分为旧登录与统一登录两个槽位，由 unified session 标记文件决定生效槽位。
+/// Windows 凭据管理器中分别对应 `gemini:antigravity` 与 `gemini:antigravity-unified`。
+pub const KEYRING_USER_LEGACY: &str = "antigravity";
+pub const KEYRING_USER_UNIFIED: &str = "antigravity-unified";
 
 /// 可替换的 Antigravity 凭据存储接口；测试和隔离目录必须使用文件或假实现，禁止触碰真实凭据管理器。
 pub trait CredentialBackend: Send + Sync {
@@ -34,20 +36,88 @@ impl CredentialBackend for FileCredentialBackend {
     }
 }
 
-/// 系统密钥环后端：Windows 凭据管理器 / macOS Keychain / Linux secret-tool。
+/// agy 的双槽位凭据：标记文件存在时生效的是统一登录槽位，否则是旧登录槽位。
+/// 两种凭据由不同 OAuth client 签发，不能互换槽位；写入时按凭据 JSON 的 `unified` 字段选择槽位并同步标记，
+/// 清除时只清除当前生效的槽位。未生效的槽位不读取、不改写。
+pub struct SlottedCredentialBackend {
+    pub legacy: Box<dyn CredentialBackend>,
+    pub unified: Box<dyn CredentialBackend>,
+    pub flag: PathBuf,
+}
+impl CredentialBackend for SlottedCredentialBackend {
+    fn read(&self) -> Result<Option<Vec<u8>>> {
+        if self.flag.exists() {
+            self.unified.read()
+        } else {
+            self.legacy.read()
+        }
+    }
+    fn write(&self, bytes: Option<&[u8]>) -> Result<()> {
+        let Some(bytes) = bytes else {
+            return if self.flag.exists() {
+                self.unified.write(None)
+            } else {
+                self.legacy.write(None)
+            };
+        };
+        // 先写凭据再切换标记，中途失败时 agy 仍读取原槽位。
+        let unified = is_unified(bytes);
+        if unified {
+            self.unified.write(Some(bytes))?;
+        } else {
+            self.legacy.write(Some(bytes))?;
+        }
+        if unified != self.flag.exists() {
+            FileCredentialBackend(self.flag.clone())
+                .write(unified.then_some(&[][..]))
+                .context("更新 Antigravity unified session 标记失败")?;
+        }
+        Ok(())
+    }
+}
+
+fn is_unified(bytes: &[u8]) -> bool {
+    parse_credential(bytes).is_ok_and(|v| v["unified"] == Value::Bool(true))
+}
+
+/// 系统密钥环中的单个槽位。
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+struct KeyringSlot(&'static str);
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+impl CredentialBackend for KeyringSlot {
+    fn read(&self) -> Result<Option<Vec<u8>>> {
+        platform::keyring_read(self.0)
+    }
+    fn write(&self, bytes: Option<&[u8]>) -> Result<()> {
+        platform::keyring_write(self.0, bytes)
+    }
+}
+
+/// 密钥环模式（Windows、macOS、Linux Secret Service）下 agy 与桌面版共用的槽位与标记。
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn keyring_slots() -> Result<SlottedCredentialBackend> {
+    let home = dirs::home_dir().context("无法确定用户主目录")?;
+    Ok(SlottedCredentialBackend {
+        legacy: Box::new(KeyringSlot(KEYRING_USER_LEGACY)),
+        unified: Box::new(KeyringSlot(KEYRING_USER_UNIFIED)),
+        flag: home.join(".gemini/antigravity-unified-session"),
+    })
+}
+
+/// 系统凭据后端：Windows 凭据管理器 / macOS Keychain / Linux 文件或 secret-tool，每次访问时按当前环境选择槽位。
 pub struct SystemCredentialBackend;
 impl CredentialBackend for SystemCredentialBackend {
     fn read(&self) -> Result<Option<Vec<u8>>> {
-        system_read()
+        platform::slots()?.read()
     }
     fn write(&self, bytes: Option<&[u8]>) -> Result<()> {
-        system_write(bytes)
+        platform::slots()?.write(bytes)
     }
 }
 
 #[cfg(windows)]
 mod platform {
-    use super::{KEYRING_SERVICE, KEYRING_USER};
+    use super::{SlottedCredentialBackend, KEYRING_SERVICE};
     use anyhow::{bail, Context, Result};
     use std::ffi::c_void;
 
@@ -93,12 +163,16 @@ mod platform {
     fn wide(value: &str) -> Vec<u16> {
         value.encode_utf16().chain([0]).collect()
     }
-    fn target_name() -> String {
-        format!("{KEYRING_SERVICE}:{KEYRING_USER}")
+    fn target_name(user: &str) -> String {
+        format!("{KEYRING_SERVICE}:{user}")
     }
 
-    pub(super) fn read() -> Result<Option<Vec<u8>>> {
-        let target = wide(&target_name());
+    pub(super) fn slots() -> Result<SlottedCredentialBackend> {
+        super::keyring_slots()
+    }
+
+    pub(super) fn keyring_read(user: &str) -> Result<Option<Vec<u8>>> {
+        let target = wide(&target_name(user));
         let mut ptr: *mut CredentialW = std::ptr::null_mut();
         let ok = unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut ptr) };
         if ok == 0 {
@@ -123,8 +197,8 @@ mod platform {
         Ok(Some(bytes))
     }
 
-    pub(super) fn write(bytes: Option<&[u8]>) -> Result<()> {
-        let mut target = wide(&target_name());
+    pub(super) fn keyring_write(user: &str, bytes: Option<&[u8]>) -> Result<()> {
+        let mut target = wide(&target_name(user));
         let Some(bytes) = bytes else {
             let ok = unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) };
             if ok == 0 {
@@ -142,7 +216,7 @@ mod platform {
                 MAX_CREDENTIAL_BLOB
             );
         }
-        let mut user = wide(KEYRING_USER);
+        let mut user = wide(user);
         let mut blob = bytes.to_vec();
         let cred = CredentialW {
             flags: 0,
@@ -174,7 +248,8 @@ mod platform {
 #[cfg(target_os = "macos")]
 mod platform {
     use super::{
-        decode_go_keyring, decode_hex, encode_go_keyring, encode_hex, KEYRING_SERVICE, KEYRING_USER,
+        decode_go_keyring, decode_hex, encode_go_keyring, encode_hex, SlottedCredentialBackend,
+        KEYRING_SERVICE,
     };
     use anyhow::{bail, Context, Result};
     use std::{
@@ -184,14 +259,18 @@ mod platform {
 
     const ERR_SEC_ITEM_NOT_FOUND: i32 = 44;
 
-    pub(super) fn read() -> Result<Option<Vec<u8>>> {
+    pub(super) fn slots() -> Result<SlottedCredentialBackend> {
+        super::keyring_slots()
+    }
+
+    pub(super) fn keyring_read(user: &str) -> Result<Option<Vec<u8>>> {
         let output = Command::new("/usr/bin/security")
             .args([
                 "find-generic-password",
                 "-s",
                 KEYRING_SERVICE,
                 "-a",
-                KEYRING_USER,
+                user,
                 "-w",
             ])
             .output()
@@ -218,16 +297,10 @@ mod platform {
         decode_go_keyring(&stored).map(Some)
     }
 
-    pub(super) fn write(bytes: Option<&[u8]>) -> Result<()> {
+    pub(super) fn keyring_write(user: &str, bytes: Option<&[u8]>) -> Result<()> {
         let Some(bytes) = bytes else {
             let output = Command::new("/usr/bin/security")
-                .args([
-                    "delete-generic-password",
-                    "-s",
-                    KEYRING_SERVICE,
-                    "-a",
-                    KEYRING_USER,
-                ])
+                .args(["delete-generic-password", "-s", KEYRING_SERVICE, "-a", user])
                 .output()
                 .context("调用 macOS Keychain 删除 Antigravity 凭据失败")?;
             if !output.status.success()
@@ -253,7 +326,7 @@ mod platform {
             let stdin = child.stdin.as_mut().context("无法打开 security stdin")?;
             writeln!(
                 stdin,
-                "add-generic-password -U -s {KEYRING_SERVICE} -a {KEYRING_USER} -X {}",
+                "add-generic-password -U -s {KEYRING_SERVICE} -a {user} -X {}",
                 encode_hex(encode_go_keyring(bytes).as_bytes())
             )?;
         }
@@ -270,20 +343,12 @@ mod platform {
 
 #[cfg(target_os = "linux")]
 mod platform {
-    use super::{CredentialBackend, FileCredentialBackend, KEYRING_SERVICE, KEYRING_USER};
+    use super::{FileCredentialBackend, SlottedCredentialBackend, KEYRING_SERVICE};
     use anyhow::{bail, Context, Result};
     use std::{
         io::Write,
         process::{Command, Stdio},
     };
-
-    /// 无可用 Secret Service 时 agy 使用的文件回退存储（明文 JSON，权限 0600）。
-    fn token_file() -> Result<FileCredentialBackend> {
-        let home = dirs::home_dir().context("无法确定用户主目录")?;
-        Ok(FileCredentialBackend(
-            home.join(".gemini/antigravity-cli/antigravity-oauth-token"),
-        ))
-    }
 
     fn keyring_usable() -> bool {
         std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some()
@@ -295,21 +360,22 @@ mod platform {
                 .is_ok()
     }
 
-    /// 与 agy 一致：回退文件已存在或系统密钥环不可用时读写文件，否则使用 Secret Service。
-    pub(super) fn read() -> Result<Option<Vec<u8>>> {
-        let file = token_file()?;
-        if file.0.exists() || !keyring_usable() {
-            return file.read();
+    /// agy 的文件回退存储（明文 JSON，权限 0600）已存在或系统密钥环不可用时使用文件槽位，否则使用 Secret Service。
+    /// 文件模式的标记位于统一登录凭据文件旁的 `-session` 文件。
+    pub(super) fn slots() -> Result<SlottedCredentialBackend> {
+        let home = dirs::home_dir().context("无法确定用户主目录")?;
+        let dir = home.join(".gemini/antigravity-cli");
+        let legacy = dir.join("antigravity-oauth-token");
+        let unified = dir.join("antigravity-oauth-token-unified");
+        let flag = dir.join("antigravity-oauth-token-unified-session");
+        if legacy.exists() || unified.exists() || flag.exists() || !keyring_usable() {
+            return Ok(SlottedCredentialBackend {
+                legacy: Box::new(FileCredentialBackend(legacy)),
+                unified: Box::new(FileCredentialBackend(unified)),
+                flag,
+            });
         }
-        keyring_read()
-    }
-
-    pub(super) fn write(bytes: Option<&[u8]>) -> Result<()> {
-        let file = token_file()?;
-        if file.0.exists() || !keyring_usable() {
-            return file.write(bytes);
-        }
-        keyring_write(bytes)
+        super::keyring_slots()
     }
 
     fn keyring_unavailable_error() -> anyhow::Error {
@@ -318,15 +384,9 @@ mod platform {
         )
     }
 
-    fn keyring_read() -> Result<Option<Vec<u8>>> {
+    pub(super) fn keyring_read(user: &str) -> Result<Option<Vec<u8>>> {
         let output = match Command::new("secret-tool")
-            .args([
-                "lookup",
-                "service",
-                KEYRING_SERVICE,
-                "username",
-                KEYRING_USER,
-            ])
+            .args(["lookup", "service", KEYRING_SERVICE, "username", user])
             .output()
         {
             Ok(out) => out,
@@ -348,16 +408,10 @@ mod platform {
         Ok(Some(output.stdout))
     }
 
-    fn keyring_write(bytes: Option<&[u8]>) -> Result<()> {
+    pub(super) fn keyring_write(user: &str, bytes: Option<&[u8]>) -> Result<()> {
         let Some(bytes) = bytes else {
             let status = Command::new("secret-tool")
-                .args([
-                    "clear",
-                    "service",
-                    KEYRING_SERVICE,
-                    "username",
-                    KEYRING_USER,
-                ])
+                .args(["clear", "service", KEYRING_SERVICE, "username", user])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status()
@@ -383,7 +437,7 @@ mod platform {
                 "service",
                 KEYRING_SERVICE,
                 "username",
-                KEYRING_USER,
+                user,
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -413,20 +467,11 @@ mod platform {
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 mod platform {
+    use super::SlottedCredentialBackend;
     use anyhow::{bail, Result};
-    pub(super) fn read() -> Result<Option<Vec<u8>>> {
-        Ok(None)
-    }
-    pub(super) fn write(_bytes: Option<&[u8]>) -> Result<()> {
+    pub(super) fn slots() -> Result<SlottedCredentialBackend> {
         bail!("当前平台不支持 Antigravity 系统凭据存储")
     }
-}
-
-fn system_read() -> Result<Option<Vec<u8>>> {
-    platform::read()
-}
-fn system_write(bytes: Option<&[u8]>) -> Result<()> {
-    platform::write(bytes)
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -832,6 +877,50 @@ mod tests {
             .to_string();
         assert!(err.contains("格式无效"), "{err}");
         assert!(!err.contains("example-super-secret-value"), "{err}");
+    }
+
+    #[test]
+    fn slotted_backend_follows_unified_session_flag_and_never_swaps_slots() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        let backend = SlottedCredentialBackend {
+            legacy: Box::new(FileCredentialBackend(path("legacy"))),
+            unified: Box::new(FileCredentialBackend(path("unified"))),
+            flag: path("unified-session"),
+        };
+        let legacy = sample_cred("legacy@example.com", "example-legacy");
+        let mut unified_value: Value =
+            serde_json::from_slice(&sample_cred("unified@example.com", "example-unified")).unwrap();
+        unified_value["unified"] = Value::Bool(true);
+        let unified = serde_json::to_vec(&unified_value).unwrap();
+        let read = |name: &str| std::fs::read(path(name)).ok();
+
+        // 统一登录凭据写入统一槽位并创建标记。
+        backend.write(Some(&unified)).unwrap();
+        assert_eq!(read("unified").as_deref(), Some(unified.as_slice()));
+        assert!(path("unified-session").exists());
+        assert_eq!(read("legacy"), None);
+        assert_eq!(backend.read().unwrap().as_deref(), Some(unified.as_slice()));
+
+        // 旧登录凭据写入旧槽位并删除标记，统一槽位原样保留。
+        backend.write(Some(&legacy)).unwrap();
+        assert_eq!(read("legacy").as_deref(), Some(legacy.as_slice()));
+        assert!(!path("unified-session").exists());
+        assert_eq!(read("unified").as_deref(), Some(unified.as_slice()));
+        assert_eq!(backend.read().unwrap().as_deref(), Some(legacy.as_slice()));
+
+        // 清除只作用于当前生效槽位。
+        backend.write(None).unwrap();
+        assert_eq!(read("legacy"), None);
+        assert_eq!(read("unified").as_deref(), Some(unified.as_slice()));
+        assert_eq!(backend.read().unwrap(), None);
+
+        // 外部创建标记（agy 统一登录）后读取统一槽位。
+        std::fs::write(path("unified-session"), b"").unwrap();
+        assert_eq!(backend.read().unwrap().as_deref(), Some(unified.as_slice()));
+        backend.write(None).unwrap();
+        assert_eq!(read("unified"), None);
+        assert!(path("unified-session").exists());
     }
 
     #[test]
