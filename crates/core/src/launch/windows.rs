@@ -216,21 +216,21 @@ pub(super) fn installed_packages(agent: Agent) -> Result<Vec<Package>> {
     Ok(packages)
 }
 
-pub(super) fn package_for(executable: &Path) -> Result<Option<Package>> {
+pub(super) fn package_for(executable: &Path) -> Option<Package> {
     let Ok(executable) = executable.canonicalize() else {
-        return Ok(None);
+        return None;
     };
     let mut packages = Vec::new();
     for agent in Agent::ALL {
-        packages.extend(installed_packages(agent)?);
+        packages.extend(installed_packages(agent).unwrap_or_default());
     }
-    Ok(packages.into_iter().find(|package| {
+    packages.into_iter().find(|package| {
         package.executable.canonicalize().is_ok_and(|path| {
             path.as_os_str()
                 .to_string_lossy()
                 .eq_ignore_ascii_case(&executable.as_os_str().to_string_lossy())
         })
-    }))
+    })
 }
 
 // CommandLineToArgvW / CRT quoting: quotes and trailing backslashes must survive
@@ -584,6 +584,15 @@ $value = @{{ home = $env:CODEX_HOME; proxy = $env:HTTPS_PROXY; key = $env:OPENAI
     }
 
     #[test]
+    fn package_for_ignores_non_packaged_executable() {
+        let directory = tempfile::tempdir().unwrap();
+        let plain = directory.path().join("example.exe");
+        fs::write(&plain, b"").unwrap();
+        assert!(package_for(&plain).is_none());
+        assert!(package_for(&directory.path().join("missing.exe")).is_none());
+    }
+
+    #[test]
     #[ignore = "requires an installed Codex MSIX; runs only isolated PowerShell probes"]
     fn installed_package_preserves_launch_environment() {
         let package = installed_packages(Agent::Codex)
@@ -591,6 +600,8 @@ $value = @{{ home = $env:CODEX_HOME; proxy = $env:HTTPS_PROXY; key = $env:OPENAI
             .into_iter()
             .next()
             .expect("Codex must be installed");
+        let matched = package_for(&package.executable).expect("installed MSIX must match");
+        assert_eq!(matched.family, package.family);
         for mode in [Mode::Official, Mode::Custom] {
             let directory = tempfile::tempdir().unwrap();
             spawn_packaged(&probe(directory.path(), mode), &package).unwrap();

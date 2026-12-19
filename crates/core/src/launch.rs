@@ -179,18 +179,14 @@ impl Plan {
     }
 
     pub fn spawn_desktop(&self) -> Result<()> {
-        match self.command().spawn() {
-            Ok(_) => Ok(()),
-            Err(error) => {
-                #[cfg(windows)]
-                if error.kind() == std::io::ErrorKind::PermissionDenied {
-                    if let Some(package) = windows::package_for(&self.executable)? {
-                        return windows::spawn_packaged(self, &package);
-                    }
-                }
-                Err(error).with_context(|| format!("无法启动 {}", self.executable.display()))
-            }
+        #[cfg(windows)]
+        if let Some(package) = windows::package_for(&self.executable) {
+            return windows::spawn_packaged(self, &package);
         }
+        self.command()
+            .spawn()
+            .map(|_| ())
+            .with_context(|| format!("无法启动 {}", self.executable.display()))
     }
 }
 
