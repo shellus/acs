@@ -858,9 +858,16 @@ impl Session {
             antigravity: draft.antigravity.clone(),
         })?);
         let daemon_inputs_changed = crate::codex_daemon::inputs_changed(&self.baseline, &after)?;
+        let affected = affected_scopes(&self.baseline, &after);
+        let codex_active_changed = affected.iter().any(|s| s.client == Client::Codex);
         // 运行中的客户端会继续使用旧凭据或回写刷新后的旧令牌，写盘前强制退出受影响的客户端。
-        for scope in affected_scopes(&self.baseline, &after) {
+        for scope in affected {
             self.store.force_quit(scope)?;
+        }
+        // Codex 新建会话默认绑定创建账号（account_scoped），在活动配置或凭据变更时增量解除绑定，
+        // 保证切换账号后新实例与重启后的 app-server daemon 可直接在 resume 列表中看到全部本地会话。
+        if codex_active_changed {
+            crate::history::unbind_accounts_locked(&self.store.roots.codex)?;
         }
         self.store.commit(&self.baseline, &after)?;
         // daemon 由官方命令重启；重启失败时保留提示，由界面提供手动重启。

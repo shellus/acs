@@ -32,7 +32,7 @@ Claude 桌面版的自定义 API 通过它的第三方推理（3P）配置生效
 
 Codex 只托管 `model_providers.custom`；手工添加的其他 provider 在保存和模式切换时原样保留，不进入 acs 配置快照。
 
-关闭按钮、标题栏和 Esc 共用草稿确认。只有显式“修复对话”才改写 Codex 历史 provider ID，修复前创建备份。
+关闭按钮、标题栏和 Esc 共用草稿确认。保存或切换 Codex 活动配置时会自动增量解除本地会话的账号归属（`account_scoped` / `creator_*`），使切换官方账号后 `codex resume` 仍能列出全部本地对话；只有显式“修复对话”才改写 Codex 历史 `model_provider`（对齐为当前生效模式的 `openai` 或 `custom`），修复前创建备份。
 
 切换账号或模式时，acs 在写盘前直接强制退出受影响客户端的桌面版与 CLI（不结束调用 acs 的终端或 Agent 本身；Claude Code CLI 与 Claude 桌面版按各自读取的文件分别处理），并在写盘后自动重启运行中的 Codex app-server daemon；对话由客户端保存，重新打开后可继续。Codex 页的“重启 app-server”用于手动重新加载活动凭据和配置。TUI 可按 `b`，脚本可执行 `acs restart-app-server --yes`。重启会中断 daemon 上正在运行的轮次。详细行为见 [Codex app-server daemon](docs/features/usage.md#codex-app-server-daemon)。
 

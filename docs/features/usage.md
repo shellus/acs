@@ -9,7 +9,7 @@
 | `~/.acs/profiles.json` | 本程序 | Codex / Claude 的账号、API 配置、提供者快照与代理偏好，以及 Antigravity 的官方账号快照与桌面启动代理 |
 | `~/.acs/window.json` | 本程序 | 桌面窗口的尺寸、位置与最大化状态，仅本机有效 |
 | `~/.acs/logs/acs.log` | 本程序 | 操作失败诊断 |
-| `~/.acs/backups_state/provider-sync` | 本程序 | 历史修复前的 rollout 与 SQLite 一致性备份 |
+| `~/.codex/backups_state/provider-sync` | 本程序 | 显式历史修复前的 rollout 与 SQLite 一致性备份 |
 | `~/.codex/config.toml` | Codex | 当前 provider、模型、路由与其他设置 |
 | `~/.codex/auth.json` | Codex | 当前官方凭据或 API Key |
 | `~/.codex/.env` | Codex | 仅管理 `ACS PROXY` 标记区块 |
@@ -158,7 +158,7 @@ acs repair
 acs repair --yes
 ```
 
-修复仅将 JSONL `session_meta.payload.model_provider`、SQLite `threads.model_provider` 和存在时的 `local_thread_catalog.model_provider` 改为 `custom`，不修改显示名称或云端对话。不带 `--yes` 时默认取消；确认后先备份，进度来自实际数量。
+修复将 JSONL `session_meta.payload.model_provider`、SQLite `threads.model_provider` 和存在时的 `local_thread_catalog.model_provider` 对齐为当前生效模式（官方账号模式为 `openai`，自定义 API 模式为 `custom`），并同步清除会话的账号归属字段（`account_scoped`、`creator_user_id`、`creator_account_id`），不修改显示名称或云端对话。不带 `--yes` 时默认取消；确认后先备份，进度来自实际数量。日常保存或切换 Codex 活动配置时，acs 已会自动增量解除本地会话的账号归属（不改写 `model_provider`、不产生全量备份）。
 
 ### Codex app-server daemon
 

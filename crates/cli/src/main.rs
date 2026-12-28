@@ -161,7 +161,7 @@ enum Action {
     Login { target: String },
     /// 设置客户端代理（Codex/Claude 官方代理；Antigravity 仅用于从 acs 启动桌面版，不影响 agy CLI）；空字符串禁用；不带参数只显示
     Proxy { url: Option<String> },
-    /// 修复 Codex 历史对话的 provider ID；先备份
+    /// 修复 Codex 历史对话的 provider ID 并解除账号归属绑定；先备份
     Repair {
         #[arg(short, long)]
         yes: bool,
@@ -486,7 +486,13 @@ fn execute(store: Store, action: Action, selected: Option<ClientArg>) -> Result<
         return Ok(());
     }
     if let Action::Repair { yes } = action {
-        confirm(yes, "将 Codex 的 sessions、archived_sessions 和 SQLite 历史的 provider ID 改为 custom；请先关闭正在写入历史的 Codex。继续？")?;
+        let provider = acs_core::history::target_provider(&store)?;
+        confirm(
+            yes,
+            &format!(
+                "将 Codex 的 sessions、archived_sessions 和 SQLite 历史的 provider ID 对齐为当前模式（{provider}）并解除账号归属绑定；请先关闭正在写入历史的 Codex。继续？"
+            ),
+        )?;
         let report = acs_core::history::repair(&store, |p| {
             if io::stderr().is_terminal() {
                 eprint!("\r{} {}/{}      ", p.phase, p.completed, p.total);

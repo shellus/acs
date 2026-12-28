@@ -1024,9 +1024,19 @@ fn add_first_official_account_adopts_existing_claude_and_codex_login() {
         "{ls_codex}"
     );
 
-    // Codex 再次新增官方账号：清空 auth.json 以待新登录，切回主号恢复。
+    // Codex 再次新增官方账号：清空 auth.json 以待新登录，切回主号恢复，并自动解绑新产生会话的账号归属。
+    let scoped_rollout = codex_dir.join("sessions/rollout-scoped.jsonl");
+    fs::create_dir_all(scoped_rollout.parent().unwrap()).unwrap();
+    fs::write(
+        &scoped_rollout,
+        "{\"type\":\"session_meta\",\"payload\":{\"account_scoped\":true,\"creator_user_id\":\"user-1\",\"creator_account_id\":\"acct_example_codex_1\",\"id\":\"t1\",\"model_provider\":\"openai\"}}\n",
+    )
+    .unwrap();
     ok(dir.path(), &["add", "codex", "official", "Codex副号"]);
     assert!(!codex_dir.join("auth.json").exists());
+    let unbound = fs::read_to_string(&scoped_rollout).unwrap();
+    assert!(!unbound.contains("account_scoped"), "{unbound}");
+    assert!(!unbound.contains("creator_account_id"), "{unbound}");
     ok(dir.path(), &["--agent", "codex", "use", "Codex主号"]);
     assert!(codex_dir.join("auth.json").exists());
 }

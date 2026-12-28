@@ -1165,7 +1165,24 @@ fn run_tui(
                     let (app, screen) = &mut *pair;
                     let _ = screen.draw(|f| view::draw(f, app));
                 });
-                app.result(report.map(|_| ()), "历史修复完成；备份已创建");
+                match report {
+                    Ok(r) if r.changed > 0 => {
+                        app.result(
+                            Ok(()),
+                            &format!(
+                                "已修复 {} 项（对齐 {} 并解绑账号）；备份已创建",
+                                r.changed, r.provider
+                            ),
+                        );
+                    }
+                    Ok(r) => {
+                        app.result(
+                            Ok(()),
+                            &format!("历史对话已对齐 {} 且无账号绑定，无需修改", r.provider),
+                        );
+                    }
+                    Err(e) => app.result(Err(e), ""),
+                }
             }
         }
     }

@@ -868,6 +868,7 @@ fn repair_success_backup_metadata_and_idempotence() {
     let events = RefCell::new(Vec::new());
     let result = history::repair(&store, |p| events.borrow_mut().push(p)).unwrap();
     assert_eq!(result.changed, 4);
+    assert_eq!(result.provider, "openai");
     let backup = result.backup.unwrap();
     assert_eq!(
         fs::read_to_string(backup.join("sessions/example.jsonl")).unwrap(),
@@ -877,7 +878,7 @@ fn repair_success_backup_metadata_and_idempotence() {
     assert_eq!(
         backup_db
             .query_row(
-                "SELECT COUNT(*) FROM threads WHERE model_provider IS NOT 'custom'",
+                "SELECT COUNT(*) FROM threads WHERE model_provider IS NOT 'openai'",
                 [],
                 |r| r.get::<_, i64>(0)
             )
@@ -885,10 +886,26 @@ fn repair_success_backup_metadata_and_idempotence() {
         2
     );
     let result = read(&store, "sessions/example.jsonl");
+    assert!(result.contains("\"model_provider\":\"openai\""));
     assert!(result.contains("\"name\":\"example\""));
     assert!(result.contains("\r\n"));
     assert_eq!(history::repair(&store, |_| {}).unwrap().changed, 0);
     assert!(events.borrow().iter().all(|p| p.completed <= p.total));
+
+    // 切换到自定义 API 模式后显式修复，应将历史对话对齐为 custom 并清除账号绑定字段。
+    let mut s = Session::open(store.clone()).unwrap();
+    custom(&mut s);
+    let scoped = "{\"type\":\"session_meta\",\"payload\":{\"account_scoped\":true,\"creator_user_id\":\"user-a\",\"creator_account_id\":\"acct-a\",\"model_provider\":\"openai\",\"name\":\"scoped\"}}\n";
+    fs::write(store.roots.codex.join("sessions/scoped.jsonl"), scoped).unwrap();
+    let custom_repair = history::repair(&store, |_| {}).unwrap();
+    assert_eq!(custom_repair.provider, "custom");
+    assert_eq!(custom_repair.changed, 5);
+    let updated_scoped = read(&store, "sessions/scoped.jsonl");
+    assert!(updated_scoped.contains("\"model_provider\":\"custom\""));
+    assert!(!updated_scoped.contains("account_scoped"));
+    assert!(!updated_scoped.contains("creator_user_id"));
+    assert!(!updated_scoped.contains("creator_account_id"));
+    assert_eq!(history::repair(&store, |_| {}).unwrap().changed, 0);
 }
 #[test]
 fn second_database_failure_rolls_back_all_databases_and_rollouts() {
@@ -1748,4 +1765,174 @@ fn codex_first_official_account_adopts_unowned_login_instead_of_clearing() {
         serde_json::from_slice(&fs::read(store.roots.codex.join("auth.json")).unwrap()).unwrap();
     assert_eq!(restored["tokens"]["access_token"], "example-codex-access");
     assert_eq!(restored["tokens"]["account_id"], "acct_example_codex_1");
+}
+
+#[test]
+fn switching_codex_accounts_automatically_unbinds_account_scoped_history() {
+    let (_dir, store) = fixture();
+    fs::create_dir_all(store.roots.codex.join("sessions/2026/12/28")).unwrap();
+    fs::create_dir_all(store.roots.codex.join("archived_sessions")).unwrap();
+    let active_rollout = store
+        .roots
+        .codex
+        .join("sessions/2026/12/28/rollout-active.jsonl");
+    let archived_rollout = store
+        .roots
+        .codex
+        .join("archived_sessions/rollout-archived.jsonl");
+    let unscoped_rollout = store
+        .roots
+        .codex
+        .join("sessions/2026/12/28/rollout-legacy.jsonl");
+    fs::write(
+        &active_rollout,
+        "{\"type\":\"session_meta\",\"payload\":{\"account_scoped\":true,\"creator_user_id\":\"user-1\",\"creator_account_id\":\"acct-1\",\"id\":\"thread-1\",\"model_provider\":\"openai\"}}\r\n{\"type\":\"event_msg\",\"payload\":\"keep\"}\r\n",
+    )
+    .unwrap();
+    fs::write(
+        &archived_rollout,
+        "{\"type\":\"session_meta\",\"payload\":{\"account_scoped\":true,\"creator_user_id\":\"user-2\",\"creator_account_id\":\"acct-2\",\"id\":\"thread-2\",\"model_provider\":\"custom\"}}\n",
+    )
+    .unwrap();
+    let legacy_content =
+        "{\"type\":\"session_meta\",\"payload\":{\"id\":\"thread-3\",\"model_provider\":\"custom\"}}\n";
+    fs::write(&unscoped_rollout, legacy_content).unwrap();
+    let fixed_mtime = filetime::FileTime::from_unix_time(1_700_000_000, 0);
+    filetime::set_file_mtime(&active_rollout, fixed_mtime).unwrap();
+
+    let db_path = store.roots.codex.join("state_5.sqlite");
+    let db = Connection::open(&db_path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT, creator_user_id TEXT, creator_account_id TEXT);
+         INSERT INTO threads VALUES ('thread-1', 'openai', 'user-1', 'acct-1');
+         INSERT INTO threads VALUES ('thread-2', 'custom', 'user-2', 'acct-2');",
+    )
+    .unwrap();
+
+    // 仅保存 Claude 配置不会触碰 Codex 的历史对话与数据库。
+    let mut session = Session::open(store.clone()).unwrap();
+    let mut claude_draft = session.original.clone();
+    claude_draft
+        .claude
+        .add(Mode::Official, "Claude账号", None)
+        .unwrap();
+    session
+        .save_client(&session.view().revision, &claude_draft, Client::Claude)
+        .unwrap();
+    assert!(fs::read_to_string(&active_rollout)
+        .unwrap()
+        .contains("account_scoped"));
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM threads WHERE creator_account_id IS NOT NULL",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        2
+    );
+
+    // 保存/切换 Codex 活动配置后：自动解除所有账号归属，保留原 model_provider、换行符及 mtime，不产生全量备份。
+    let mut codex_draft = session.original.clone();
+    let id1 = codex_draft
+        .codex
+        .add(Mode::Official, "账号一", None)
+        .unwrap();
+    codex_draft.codex.library.official_accounts[0].official_auth = Some(
+        json!({
+            "auth_mode": "chatgpt",
+            "tokens": {
+                "access_token": "access-1",
+                "refresh_token": "refresh-1",
+                "account_id": "acct-1",
+                "id_token": "id-1"
+            }
+        })
+        .to_string(),
+    );
+    let id2 = codex_draft
+        .codex
+        .add(Mode::Official, "账号二", None)
+        .unwrap();
+    codex_draft.codex.library.official_accounts[1].official_auth = Some(
+        json!({
+            "auth_mode": "chatgpt",
+            "tokens": {
+                "access_token": "access-2",
+                "refresh_token": "refresh-2",
+                "account_id": "acct-2",
+                "id_token": "id-2"
+            }
+        })
+        .to_string(),
+    );
+    codex_draft.codex.library.select(Mode::Official, id1);
+    session
+        .save_client(&session.view().revision, &codex_draft, Client::Codex)
+        .unwrap();
+
+    for path in [&active_rollout, &archived_rollout] {
+        let text = fs::read_to_string(path).unwrap();
+        assert!(!text.contains("account_scoped"), "{text}");
+        assert!(!text.contains("creator_user_id"), "{text}");
+        assert!(!text.contains("creator_account_id"), "{text}");
+    }
+    assert!(fs::read_to_string(&active_rollout)
+        .unwrap()
+        .contains("\"model_provider\":\"openai\""));
+    assert!(fs::read_to_string(&active_rollout)
+        .unwrap()
+        .contains("\r\n"));
+    assert_eq!(
+        filetime::FileTime::from_last_modification_time(&fs::metadata(&active_rollout).unwrap()),
+        fixed_mtime
+    );
+    assert_eq!(
+        fs::read_to_string(&unscoped_rollout).unwrap(),
+        legacy_content
+    );
+    assert!(fs::read_to_string(&archived_rollout)
+        .unwrap()
+        .contains("\"model_provider\":\"custom\""));
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM threads WHERE creator_user_id IS NOT NULL OR creator_account_id IS NOT NULL",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT model_provider FROM threads WHERE id = 'thread-2'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "custom"
+    );
+    assert!(!store.roots.codex.join("backups_state").exists());
+
+    // 若账号一产生新绑定会话后切换到账号二，但数据库更新失败，应回滚且阻止写入新凭据。
+    fs::write(
+        &active_rollout,
+        "{\"type\":\"session_meta\",\"payload\":{\"account_scoped\":true,\"creator_user_id\":\"user-1\",\"creator_account_id\":\"acct-1\",\"id\":\"thread-1\",\"model_provider\":\"openai\"}}\n",
+    )
+    .unwrap();
+    db.execute_batch(
+        "UPDATE threads SET creator_user_id = 'user-1', creator_account_id = 'acct-1' WHERE id = 'thread-1';
+         CREATE TRIGGER fail_unbind BEFORE UPDATE ON threads BEGIN SELECT RAISE(ABORT, 'unbind failed'); END;",
+    )
+    .unwrap();
+    let before_switch = store.snapshot().unwrap();
+    let mut switch_draft = session.original.clone();
+    switch_draft.codex.library.select(Mode::Official, id2);
+    assert!(session
+        .save_client(&session.view().revision, &switch_draft, Client::Codex)
+        .is_err());
+    assert_eq!(store.snapshot().unwrap(), before_switch);
+    assert!(fs::read_to_string(&active_rollout)
+        .unwrap()
+        .contains("account_scoped"));
 }

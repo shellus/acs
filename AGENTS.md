@@ -27,7 +27,7 @@
 
 - `model_provider` 是历史对话使用的 provider ID；自定义 API 模式固定为 `custom`，官方账号模式使用内置 `openai`。
 - 表单中的“提供者名称”只对应 `[model_providers.custom].name`，不得作为 provider ID 写入历史数据。
-- 模式切换更新 `config.toml`、`auth.json` 与本机 `~/.acs/profiles.json`；切换 Tab 不落盘，保存或切换模式不得隐式修复历史对话。
+- 模式切换更新 `config.toml`、`auth.json` 与本机 `~/.acs/profiles.json`；切换 Tab 不落盘。保存或登录实际改动 Codex 活动配置、凭据或托管代理区块时，在强制退出受影响客户端后自动增量解除本地历史会话的账号归属（移除 rollout `session_meta.payload` 中的 `account_scoped`、`creator_user_id`、`creator_account_id`，并将 SQLite 历史表中的 `creator_user_id`、`creator_account_id` 置 `NULL`），不生成全量备份且不得隐式改写历史对话的 `model_provider`。
 - Codex 官方模式支持 acs 核心的 PKCE 授权链接与粘贴完整回调 URL 登录，也可由官方客户端登录；后续 OAuth 刷新仍由官方客户端负责。Claude 登录与刷新由官方客户端负责。回调须严格校验地址及 state，换 token 与保存失败不得留下半写凭据，不记录回调 code 或 token。官方启动不得携带域名阻断或自定义 API 环境变量；仅凭本地凭证存在不得声称账号有效。
 - 所有 OAuth 入口在授权链接前显示实际换令牌代理：官方代理优先，未设置时按普通 HTTP 客户端的环境 / 系统代理发现并遵守 NO_PROXY，无可用路线才直连。路线在开始时冻结，显示与实际请求须一致，不隐式使用其他模式的代理。空官方代理给出地区限制提示；地区不支持错误指向登录确认的 p 和 CLI proxy 命令，服务端正文与凭据不进入错误日志。
 - 顶层客户端通过 `Client` 枚举（Codex、Claude、Antigravity）和 `Capabilities` 能力声明统一建模（区分 `official_accounts` 与 `custom_api`），在 GUI、CLI、TUI 中处于同一层级并共用选择、草稿、未保存检查、保存和启动流程。`Agent` 枚举保持只含 Codex 与 Claude，供自定义 API 表单、自定义配置迁移和 npm 包管理使用；环境配置与状态使用 Client，拒绝未知 Agent。
@@ -42,8 +42,8 @@
 - 桌面窗口几何写入 `~/.acs/window.json`，不进入目标文件基线，也不因记住尺寸触发外部变化校验；只在退出时落盘，失败仅记日志，不阻断退出或启动。记住的位置不在任何显示器上时放弃该位置。
 - 不静默删除 profile 或路由覆盖配置；发现与目标模式冲突时，在落盘前提示并阻止切换。
 - 自定义配置迁移通过核心 export-custom/import-custom，只传自定义配置，不传官方账号或令牌。导入只写配置库，保留所有活动目标文件原字节；无法完整匹配迁入项的本机活动配置另存并选中，不因导入切换或规范化现场。ID 冲突重新分配，重复导入幂等。
-- 历史修复只能由 GUI“修复对话”按钮或 CLI `repair` 命令显式触发。进度必须来自真实工作量，GUI 以临时 `n/total` 进度区展示。
-- 修改 rollout 或 SQLite 前必须创建备份；SQLite 更新使用事务，失败时恢复已改写的 rollout 并阻止误报成功。
+- 历史 `model_provider` 对齐修复只能由 GUI“修复对话”按钮、TUI `h` 或 CLI `repair` 命令显式触发：按当前生效的 Codex 模式将历史对话的 `model_provider` 对齐为 `openai` 或 `custom`，同时解除账号归属绑定。进度必须来自真实工作量，GUI 以临时 `n/total` 进度区展示。
+- 显式历史修复在修改 rollout 或 SQLite 前必须创建备份；显式修复与自动增量解绑均使用 SQLite 单事务，失败时恢复已改写的 rollout 并阻止误报成功。
 
 ## 安全与测试
 

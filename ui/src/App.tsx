@@ -315,18 +315,19 @@ export default function App() {
   const repair = () =>
     setConfirmation({
       title: "修复本地历史对话？",
-      body: "将 sessions、archived_sessions 和 SQLite 中历史对话的提供者 ID 改为 custom。修复前会创建备份，不修改提供者显示名称，也不保存当前表单。请先关闭正在写入历史的 Codex 客户端。",
+      body: "将 sessions、archived_sessions 和 SQLite 中历史对话的提供者 ID 对齐为当前已保存模式，并解除账号归属绑定。修复前会创建备份，不修改提供者显示名称，也不保存当前表单。请先关闭正在写入历史的 Codex 客户端。",
       action: "备份并修复",
       run: () => {
         void perform("修复对话", async () => {
           const result = await invoke<{
             changed: number;
             backup: string | null;
+            provider?: string;
           }>("repair");
           setMessage(
             result.changed
               ? `已修复 ${result.changed} 项。备份：${result.backup}`
-              : "历史对话已关联 custom，无需修改。",
+              : "历史对话已对齐当前模式且无账号绑定，无需修改。",
           );
         });
       },

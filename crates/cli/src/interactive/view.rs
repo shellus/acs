@@ -232,7 +232,7 @@ pub(super) fn draw(f: &mut Frame, app: &App) {
                 "放弃本次未保存修改？\ny 放弃并返回；Esc 取消确认，继续编辑。".into()
             }
             Confirm::Repair => {
-                "修复 Codex 历史对话？\n请先关闭写入历史的 Codex；修改前自动备份。".into()
+                "修复 Codex 历史对话（对齐当前模式并解除账号绑定）？\n请先关闭写入历史的 Codex；修改前自动备份。".into()
             }
             Confirm::RestartDaemon { changed } => {
                 use acs_core::codex_daemon::{INTERRUPTION, STALE};

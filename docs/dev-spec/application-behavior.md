@@ -97,11 +97,13 @@ LoginRoute 使用 reqwest 同一 hyper-util Matcher 解析并冻结默认传输�
 
 旧的 provider 快照在升级时独立清理一次：备份 `profiles.json`，将 Codex API 条目的 `model_providers_toml` 缩减为 custom 表及其嵌套内容，其他字段和目标 `config.toml` 不变。旧快照中的其他 provider 不自动恢复到目标配置，由用户自行决定保留内容。旧 `.env` 的 `# BEGIN CHATGPT API ONLY PROXY` 区块仍在保存时按标记清理，避免残留代理生效。
 
-## 历史修复
+## 历史修复与账号解绑
 
-逐行扫描 rollout，待修改内容暂存临时文件，保留其他行、换行及修改时间。备份先于任何修改。SQLite 在线备份包含已提交 WAL 内容，不直接复制运行中的 WAL/SHM。
+rollout 采用两阶段流式处理：先只读扫描是否存在需要更新的 `session_meta` 行，未命中的文件不创建临时文件；命中的文件将原内容与新内容流式写入临时文件，冲突核对与原子替换同样按固定大小块流式比对和复制，保留其他行、换行、文件权限及修改时间。
 
-只纳入含目标历史表及 provider 字段的数据库，无关数据库不进入写事务或备份。目标数据库作为 ATTACH 库加入同一事务，先执行全部 SQL，再替换 rollout，最后提交。SQL、文件冲突或替换失败时回滚数据库，并恢复已改写 rollout；恢复前核对内容以免覆盖外部写入。最多支持 10 个目标数据库，超限阻止。
+保存或登录实际改动 Codex 活动文件时，在强制退出 Codex 桌面版与 CLI 后、提交配置与重启 `app-server daemon` 前，核心自动增量清除 `sessions`、`archived_sessions` 中 `session_meta.payload` 的 `account_scoped`、`creator_user_id`、`creator_account_id` 以及 SQLite 历史表的 `creator_user_id`、`creator_account_id`，不改写 `model_provider` 且不创建全量备份。显式 `repair` 在此基础上将 `model_provider` 对齐为当前生效模式（`openai` 或 `custom`），且备份先于任何修改；SQLite 在线备份包含已提交 WAL 内容，不直接复制运行中的 WAL/SHM。
+
+只纳入含目标历史表及本次待处理列（`model_provider`、`creator_user_id` 或 `creator_account_id`）的数据库，无关数据库不进入写事务或备份。目标数据库作为 ATTACH 库加入同一事务，先执行全部 SQL，再流式替换 rollout，最后提交。SQL、文件冲突或替换失败时回滚数据库，并逆序恢复已改写 rollout；恢复前流式核对内容以免覆盖外部写入。最多支持 10 个目标数据库，超限阻止。
 
 ## 验证范围
 
@@ -136,7 +138,6 @@ Windows 常规测试验证参数转义、环境传递、父环境不变和目标
 - Claude 桌面版的官方账号登录保存在桌面版自身，acs 的多官方账号切换只作用于 Claude Code。
 - 外部 Codex 不参与操作锁；基线核对与替换间仍有竞争窗口，多文件保存也不是掉电原子事务。
 - SQLite ATTACH 在 WAL、崩溃或掉电条件下不保证跨库提交原子性；备份提供恢复依据。修复应停止客户端写入后执行。
-- rollout 扫描流式处理，但替换/冲突核对阶段仍读取完整文件；极大文件峰值内存待评估。
 - 窗口打开后的 OAuth 刷新会触发外部变更阻止，需重新读取。
 - Windows 商店包回退依赖系统 Windows PowerShell 与 Appx 模块；系统策略禁止辅助进程或包激活时明确报错。
 - macOS 仍需实测的范围：Intel 实机、GUI 内启动按钮点击、GUI 页面画面、登录后的联网使用、菜单和多显示器，以及“系统设置 → 隐私与安全性 → 仍要打开”完整放行流程；无发布凭据时不声称完成 Apple 签名/公证。
