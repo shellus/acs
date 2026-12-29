@@ -467,6 +467,10 @@ fn running_processes() -> Result<Vec<ProcessInfo>> {
                 .rsplit_once(')')
                 .map(|(_, rest)| rest.split_whitespace().collect())
                 .unwrap_or_default();
+            // 僵尸进程已退出、只等父进程回收，不会再读写配置，也无法被结束。
+            if matches!(fields.first(), Some(&"Z" | &"X")) {
+                continue;
+            }
             let ppid = fields.get(1).and_then(|v| v.parse().ok()).unwrap_or(0);
             let start = fields.get(19).and_then(|v| v.parse().ok());
             if let Some(name) = name {
@@ -884,6 +888,29 @@ pub fn open_download_for(client: Client, updates: bool) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn exited_but_unreaped_children_are_not_running_processes() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let listed = || {
+            super::running_processes()
+                .unwrap()
+                .iter()
+                .any(|p| p.pid == pid)
+        };
+        assert!(listed());
+        child.kill().unwrap();
+        let state = || std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        while !state().contains(") Z ") {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!listed());
+        child.wait().unwrap();
+    }
     use super::*;
     use std::collections::BTreeMap;
 

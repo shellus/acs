@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "acs"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "acs-core",
  "anyhow",
@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "acs-core"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -45,7 +45,7 @@ dependencies = [
 
 [[package]]
 name = "acs-gui"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "acs-core",
  "serde",
