@@ -1,8 +1,8 @@
 # acs
 
-管理 Codex、Claude 的官方账号、自定义 API、独立代理和 Agent 环境，以及 Antigravity 的官方账号切换、桌面版独立代理、启动和 Agent 环境。采用 Rust 共享核心、Tauri 桌面界面和独立命令行入口。AGS 的环境管理能力已并入 acs，AGS 退役；环境数据继续保存在独立私有 Git 仓库。
+管理 Codex、Claude 的官方账号、自定义 API 与独立代理，以及 Antigravity 的官方账号切换、桌面版独立代理和启动。采用 Rust 共享核心、Tauri 桌面界面和独立命令行入口。
 
-[下载发布版本](https://github.com/shellus/acs/releases/latest) · [账号与 CLI](docs/features/usage.md) · [Agent 环境](docs/features/agent-environment.md) · [架构和行为边界](docs/dev-spec/application-behavior.md)
+[下载发布版本](https://github.com/shellus/acs/releases/latest) · [账号与 CLI](docs/features/usage.md) · [架构和行为边界](docs/dev-spec/application-behavior.md)
 
 ## 支持范围
 
@@ -12,7 +12,7 @@
 | macOS Intel / Apple Silicon | 通用 Tauri GUI（`.app`）、CLI | GUI 使用系统 WKWebView；桌面启动还要求官方客户端支持当前 CPU 和系统版本 |
 | Linux x64 | 独立 CLI | musl 静态二进制，不依赖 Tauri、WebView、Node.js 运行时或外部 SQLite 动态库 |
 
-账号命令不要求安装 git、Node.js 或 npm。环境同步与仓库维护在运行时调用系统 git、Node.js/npm；CLI 二进制本身不捆绑这些工具。仅解析本地声明的 `env validate`、保存来源和本机选择不调用外部工具。
+账号命令不要求安装 Node.js 或 npm；只有 `acs agent` 安装和更新 Codex、Claude Code 命令行时调用系统 npm。
 
 macOS 按 bundle ID 区分 Codex 客户端与其他同名 ChatGPT.app，不能向非 `com.openai.codex` 应用套用相同的域名阻断参数。
 
@@ -42,7 +42,7 @@ Codex 只托管 `model_providers.custom`；手工添加的其他 provider 在保
 
 ![Antigravity 账号与代理设置](docs/images/antigravity.png)
 
-## Agent 环境与 CLI 安装
+## CLI 安装与维护
 
 Linux x86_64：
 
@@ -61,19 +61,13 @@ irm https://raw.githubusercontent.com/shellus/acs/main/scripts/install.ps1 | iex
 macOS 从浏览器下载的 `.app` 或 CLI 未经 Apple Developer ID 签名和公证，首次运行会被系统以“无法验证开发者”拦截（终端运行 CLI 会停在等待弹窗响应的状态，看似卡死）。先关闭已打开的拦截弹窗，再执行 `xattr -dr com.apple.quarantine <acs.app 或 acs 路径>` 放行；详见[分发与平台启动](docs/features/usage.md#分发与平台启动)。
 
 ```sh
-acs env source set https://example.com/agent-env.git --branch main
-acs env configure --profile default --agents codex,claude,antigravity
-acs env status
-acs env diff
-acs env apply --yes
-acs doctor
+acs agent status
+acs agent update all
 acs self version
 acs self update --yes
 ```
 
-运行 `acs` 后按 `v` / F3 进入 TUI 环境页，查看具体漂移、刷新、确认应用或诊断；耗时操作在后台显示实际阶段。全局指令与 Skills 由核心事务应用；环境页不进入 Tauri GUI。已使用 AGS 的机器通过显式 `acs env import-ags` 接管，步骤见[切换说明](docs/features/agent-env-cutover.md)。
-
-来源和 Profile、路径与仓库格式见 [Agent 环境](docs/features/agent-environment.md)；锁定上游、生成 vendor、诊断、安装与更新见 [CLI 维护与分发](docs/features/cli-maintenance.md)。
+`acs agent` 管理 Codex 与 Claude Code 命令行的 npm 全局安装，支持 `install`、`update`、`status` 与 `uninstall`。发布产物、校验与自更新见 [CLI 维护与分发](docs/features/cli-maintenance.md)。
 
 ## 开发与验证
 

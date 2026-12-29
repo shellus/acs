@@ -138,7 +138,7 @@ pub fn update(
         .tag_name
         .strip_prefix('v')
         .unwrap_or(&release.tag_name);
-    if crate::environment::compare_versions(version, version).is_none()
+    if crate::packages::compare_versions(version, version).is_none()
         || !version
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))

@@ -1,6 +1,3 @@
-mod environment;
-#[cfg(test)]
-mod environment_tests;
 mod view;
 use super::*;
 use crossterm::{
@@ -179,10 +176,6 @@ enum Effect {
     Launch(bool),
     Repair,
     RestartDaemon,
-    EnvRefresh,
-    EnvApply,
-    EnvDoctor,
-    EnvBack,
 }
 struct App {
     session: Session,
@@ -198,9 +191,6 @@ struct App {
     error: bool,
     type_picker: bool,
     login: Option<LoginPrompt>,
-    environment: environment::Page,
-    environment_open: bool,
-    quit_after_environment: bool,
 }
 struct LoginPrompt {
     id: String,
@@ -210,7 +200,7 @@ struct LoginPrompt {
     route: std::result::Result<acs_core::oauth::LoginRoute, String>,
 }
 impl App {
-    fn new(store: Store, client: Client, paths: acs_core::environment::Paths) -> Result<Self> {
+    fn new(store: Store, client: Client) -> Result<Self> {
         let mut app = Self {
             session: Session::open(store)?,
             client,
@@ -225,9 +215,6 @@ impl App {
             error: false,
             type_picker: false,
             login: None,
-            environment: environment::Page::new(paths),
-            environment_open: false,
-            quit_after_environment: false,
         };
         app.focus_current();
         Ok(app)
@@ -594,37 +581,7 @@ impl App {
             return Effect::None;
         }
         if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
-            if self.environment.busy() {
-                self.quit_after_environment = true;
-                self.environment.notice =
-                    "已请求退出；当前任务完成后恢复终端并退出，避免中断事务。".into();
-                return Effect::None;
-            }
             return Effect::Quit;
-        }
-        if self.environment_open && !self.help {
-            if k.code == KeyCode::Char('?') {
-                self.help = true;
-                return Effect::None;
-            }
-            if !self.environment.busy() && self.environment.state != environment::State::Confirm {
-                match k.code {
-                    KeyCode::Tab | KeyCode::Right => {
-                        self.environment_open = false;
-                        self.client = Client::Codex;
-                        self.focus_current();
-                        return Effect::None;
-                    }
-                    KeyCode::BackTab | KeyCode::Left => {
-                        self.environment_open = false;
-                        self.client = Client::Antigravity;
-                        self.focus_current();
-                        return Effect::None;
-                    }
-                    _ => {}
-                }
-            }
-            return self.environment.key(k);
         }
         if self.help {
             if matches!(
@@ -770,10 +727,6 @@ impl App {
         }
         match k.code {
             KeyCode::Char('q') | KeyCode::Esc => return Effect::Quit,
-            KeyCode::Char('v') | KeyCode::F(3) => {
-                self.environment_open = true;
-                return Effect::EnvRefresh;
-            }
             KeyCode::Up | KeyCode::Char('k') => {
                 self.index = self.index.saturating_sub(1);
                 self.detail_scroll = 0;
@@ -788,15 +741,8 @@ impl App {
                     .iter()
                     .position(|c| *c == self.client)
                     .unwrap_or(0);
-                if (forward && position + 1 == Client::ALL.len()) || (!forward && position == 0) {
-                    self.environment_open = true;
-                    return Effect::EnvRefresh;
-                }
-                self.client = if forward {
-                    Client::ALL[position + 1]
-                } else {
-                    Client::ALL[position - 1]
-                };
+                let step = if forward { 1 } else { Client::ALL.len() - 1 };
+                self.client = Client::ALL[(position + step) % Client::ALL.len()];
                 self.index = 0;
                 self.filter.clear();
                 self.detail_scroll = 0;
@@ -954,19 +900,10 @@ fn fields_from(f: &Form, o: usize) -> CustomFields {
         proxy_url: f.get(o + 6),
     }
 }
-pub fn menu(
-    store: Store,
-    selected: Option<ClientArg>,
-    root: Option<&std::path::Path>,
-) -> Result<()> {
-    run_tui(store, selected, None, root)
+pub fn menu(store: Store, selected: Option<ClientArg>) -> Result<()> {
+    run_tui(store, selected, None)
 }
-pub fn dispatch(
-    store: Store,
-    action: Action,
-    selected: Option<ClientArg>,
-    root: Option<&std::path::Path>,
-) -> Result<()> {
+pub fn dispatch(store: Store, action: Action, selected: Option<ClientArg>) -> Result<()> {
     let tui = match &action {
         Action::Add {
             agent,
@@ -980,25 +917,15 @@ pub fn dispatch(
         _ => false,
     };
     if tui {
-        run_tui(store, selected, Some(action), root)
+        run_tui(store, selected, Some(action))
     } else {
         execute(store, action, selected)
     }
 }
-fn run_tui(
-    store: Store,
-    selected: Option<ClientArg>,
-    initial: Option<Action>,
-    root: Option<&std::path::Path>,
-) -> Result<()> {
-    let paths = match root {
-        Some(root) => acs_core::environment::Paths::under(root),
-        None => acs_core::environment::Paths::discover()?,
-    };
+fn run_tui(store: Store, selected: Option<ClientArg>, initial: Option<Action>) -> Result<()> {
     let mut app = App::new(
         store.clone(),
         selected.map(Into::into).unwrap_or(Client::Codex),
-        paths,
     )?;
     match initial {
         Some(Action::Add {
@@ -1047,18 +974,6 @@ fn run_tui(
     let mut guard = Some(TerminalGuard::enter()?);
     let mut screen = Screen::new(CrosstermBackend::new(io::stdout()))?;
     loop {
-        if app.environment.poll() && !app.environment.busy() {
-            // Environment apply may update Codex config.toml; refresh account baselines too.
-            if let Err(e) = app.reload() {
-                app.environment
-                    .notice
-                    .push_str(&format!("；账号状态读取失败：{e:#}"));
-                app.result(Err(e), "");
-            }
-        }
-        if app.quit_after_environment && !app.environment.busy() {
-            break;
-        }
         screen.draw(|f| view::draw(f, &app))?;
         if !event::poll(Duration::from_millis(200))? {
             continue;
@@ -1073,25 +988,6 @@ fn run_tui(
         };
         match effect {
             Effect::None => {}
-            Effect::EnvBack => {
-                app.environment_open = false;
-            }
-            Effect::EnvRefresh => app.environment.start(
-                environment::Task::Refresh,
-                acs_core::environment::command::SystemRunner,
-            ),
-            Effect::EnvDoctor => app.environment.start(
-                environment::Task::Doctor,
-                acs_core::environment::command::SystemRunner,
-            ),
-            Effect::EnvApply => {
-                if let Some(plan) = app.environment.plan.take() {
-                    app.environment.start(
-                        environment::Task::Apply(plan),
-                        acs_core::environment::command::SystemRunner,
-                    );
-                }
-            }
             Effect::Quit => break,
             Effect::Login(id) => {
                 drop(guard.take());
@@ -1217,12 +1113,7 @@ mod tests {
             );
         }
         s.save(&s.view().revision, &d).unwrap();
-        let mut app = App::new(
-            store,
-            Client::Codex,
-            acs_core::environment::Paths::under(dir.path()),
-        )
-        .unwrap();
+        let mut app = App::new(store, Client::Codex).unwrap();
         app.index = 0;
         (dir, app)
     }
@@ -1418,12 +1309,11 @@ mod tests {
         key(&mut app, KeyCode::Char('s'));
         assert!(grid(&app, 80, 24).contains("Antigravity 桌面版"));
         assert_eq!(key(&mut app, KeyCode::Enter), Effect::Launch(true));
-        // Tab 切到环境页，Shift+Tab 回到 Antigravity。
-        assert_eq!(key(&mut app, KeyCode::Tab), Effect::EnvRefresh);
-        assert!(app.environment_open);
-        app.environment.state = environment::State::Ready;
+        // Tab 在客户端之间循环。
+        key(&mut app, KeyCode::Tab);
+        assert_eq!(app.client, Client::Codex);
         key(&mut app, KeyCode::BackTab);
-        assert!(!app.environment_open && app.client == Client::Antigravity);
+        assert_eq!(app.client, Client::Antigravity);
     }
     #[test]
     fn new_official_account_offers_proxy_and_login_while_claude_explains_client_login() {
@@ -1575,12 +1465,7 @@ mod tests {
         keys
     }
     fn state(base: &App, kind: usize, client: Client) -> App {
-        let mut app = App::new(
-            base.session.store.clone(),
-            client,
-            base.environment.paths.clone(),
-        )
-        .unwrap();
+        let mut app = App::new(base.session.store.clone(), client).unwrap();
         app.session.original = base.session.original.clone();
         app.session.baseline = base.session.baseline.clone();
         app.index = 0;
@@ -1647,10 +1532,9 @@ mod tests {
                 }
             }
             14 => app.help = true,
-            15..=24 => environment_tests::set_state(&mut app, base, kind),
-            25 | 26 => {
+            15 | 16 => {
                 app.confirm = Some(Confirm::RestartDaemon {
-                    changed: kind == 26,
+                    changed: kind == 16,
                 });
             }
             _ => unreachable!(),
@@ -1665,8 +1549,7 @@ mod tests {
     }
     #[test]
     fn every_supported_key_and_seeded_sequences_in_every_ui_state_keep_safe_cursor_and_render() {
-        let (dir, mut base) = fixture();
-        environment_tests::configure_fixture(&mut base, dir.path());
+        let (_dir, mut base) = fixture();
         // Synthetic route keeps broad state/render tests independent of platform proxy APIs.
         base.session.original.codex.library.official_proxy_url =
             Some("http://proxy.example.test:8080".into());
@@ -1681,9 +1564,9 @@ mod tests {
         let sizes = [(120, 32), (80, 24), (60, 20), (20, 8), (1, 1), (0, 0)];
         for client in Client::ALL {
             let kinds: Vec<usize> = if client.capabilities().daemon_restart {
-                (0..27).collect()
+                (0..17).collect()
             } else if client.capabilities().custom_api {
-                (0..25).collect()
+                (0..15).collect()
             } else {
                 vec![0, 1, 5, 6, 7, 8, 9, 11, 14]
             };

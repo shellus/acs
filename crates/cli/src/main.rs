@@ -1,5 +1,5 @@
+mod agents;
 mod display;
-mod environment;
 mod interactive;
 use acs_core::{Agent, Client, CustomFields, Draft, Mode, Roots, Session, Store};
 use anyhow::{bail, Context, Result};
@@ -99,8 +99,6 @@ impl ApiFields {
 
 #[derive(Subcommand)]
 enum Action {
-    /// 逐项诊断依赖、环境、Agent 版本及文件漂移
-    Doctor,
     /// CLI 版本与校验更新（不更新 GUI）
     #[command(name = "self")]
     SelfCommand {
@@ -110,12 +108,7 @@ enum Action {
     /// 管理 Agent 的 npm 全局安装；与 --agent 客户端选择参数独立
     Agent {
         #[command(subcommand)]
-        command: environment::AgentCommand,
-    },
-    /// 管理 Agent 环境来源与本机选择
-    Env {
-        #[command(subcommand)]
-        command: environment::Command,
+        command: agents::AgentCommand,
     },
     /// 列出全部客户端配置与代理状态；无参且连接终端时进入 TUI
     #[command(alias = "list")]
@@ -384,26 +377,22 @@ fn run() -> Result<()> {
     if cli.agent.is_some()
         && matches!(
             &cli.command,
-            Some(
-                Action::Env { .. }
-                    | Action::Agent { .. }
-                    | Action::Doctor
-                    | Action::SelfCommand { .. }
-            )
+            Some(Action::Agent { .. } | Action::SelfCommand { .. })
         )
     {
         Cli::command()
             .error(
                 clap::error::ErrorKind::ArgumentConflict,
-                "env/agent/doctor/self 命令使用自己的选择参数，不能同时使用全局 --agent",
+                "agent/self 命令使用自己的选择参数，不能同时使用全局 --agent",
             )
             .exit();
     }
-    if let Some(Action::Env { command }) = cli.command {
-        return environment::run(command, cli.root.as_deref());
-    }
     if let Some(Action::Agent { command }) = cli.command {
-        return environment::agents(command, cli.root.as_deref());
+        let roots = match &cli.root {
+            Some(p) => Roots::under(p),
+            None => Roots::discover()?,
+        };
+        return agents::run(command, &roots);
     }
     if let Some(Action::SelfCommand { command }) = cli.command {
         match command {
@@ -430,38 +419,13 @@ fn run() -> Result<()> {
         }
         return Ok(());
     }
-    if matches!(cli.command, Some(Action::Doctor)) {
-        let paths = match &cli.root {
-            Some(p) => acs_core::environment::Paths::under(p),
-            None => acs_core::environment::Paths::discover()?,
-        };
-        let report =
-            acs_core::environment::doctor(&paths, &acs_core::environment::command::SystemRunner);
-        for c in &report.checks {
-            println!(
-                "{} {}：{}",
-                if c.ok { "通过" } else { "失败" },
-                c.name,
-                c.detail
-            );
-            if !c.ok {
-                println!("  修复：{}", c.fix);
-            }
-        }
-        if !report.healthy() {
-            bail!("诊断发现需处理的项目");
-        }
-        return Ok(());
-    }
     let store = match &cli.root {
         Some(path) => Store::new(Roots::under(path)),
         None => Store::discover()?,
     };
     let result = match cli.command {
-        None if terminal() => interactive::menu(store.clone(), cli.agent, cli.root.as_deref()),
-        Some(action) if terminal() => {
-            interactive::dispatch(store.clone(), action, cli.agent, cli.root.as_deref())
-        }
+        None if terminal() => interactive::menu(store.clone(), cli.agent),
+        Some(action) if terminal() => interactive::dispatch(store.clone(), action, cli.agent),
         action => execute(store.clone(), action.unwrap_or(Action::Ls), cli.agent),
     };
     if let Err(error) = &result {
@@ -512,8 +476,8 @@ fn execute(store: Store, action: Action, selected: Option<ClientArg>) -> Result<
     let revision = session.view().revision;
     let mut draft: Draft = session.original.clone();
     match action {
-        Action::Doctor | Action::SelfCommand { .. } | Action::Agent { .. } | Action::Env { .. } => {
-            unreachable!("env 在配置会话打开前分发")
+        Action::SelfCommand { .. } | Action::Agent { .. } => {
+            unreachable!("在配置会话打开前分发")
         }
         Action::ExportCustom { file } => {
             let count = acs_core::transfer::export(session.store.clone(), &file)?;

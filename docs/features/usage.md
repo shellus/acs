@@ -47,7 +47,7 @@ Antigravity 作为与 Codex、Claude 并列的第三个客户端，提供官方�
 
 ## CLI
 
-修改命令会保存，但不自动启动；只有全屏界面的 `s` 或 `run` 会启动客户端。`--agent` 是全局参数（可选 `codex`、`claude`、`antigravity`），`ls` 用它过滤，TUI 用它选择初始客户端，`run` 和 `proxy` 用它选客户端（默认 Codex）。Antigravity 支持 `add antigravity official <名称>`、`use`、`mv`、`rm`、`ls`、`proxy` 与 `run`；对其执行自定义 API、登录、修复或自定义迁移命令会明确报错；`env` 与 `agent` 子命令仍只接受 Codex 和 Claude。
+修改命令会保存，但不自动启动；只有全屏界面的 `s` 或 `run` 会启动客户端。`--agent` 是全局参数（可选 `codex`、`claude`、`antigravity`），`ls` 用它过滤，TUI 用它选择初始客户端，`run` 和 `proxy` 用它选客户端（默认 Codex）。Antigravity 支持 `add antigravity official <名称>`、`use`、`mv`、`rm`、`ls`、`proxy` 与 `run`；对其执行自定义 API、登录、修复或自定义迁移命令会明确报错；`agent` 子命令只接受 Codex 和 Claude，不能与全局 `--agent` 同用。
 
 ### 全屏 TUI
 
@@ -56,8 +56,7 @@ stdin 和 stdout 都是终端时，直接运行 `acs` 进入备用屏幕的全�
 | 按键 | 操作 |
 | --- | --- |
 | ↑↓ / j k | 移动高亮配置，不落盘 |
-| ←→ / Tab / Shift+Tab | 在 Codex、Claude、Antigravity 和环境页之间切换 |
-| v / F3 | 进入环境页并刷新 |
+| ←→ / Tab / Shift+Tab | 在 Codex、Claude、Antigravity 之间循环切换 |
 | Enter | 设为当前并立即保存，不启动 |
 | e / n / c / r | 编辑 / 新增 / 复制自定义 API / 改名（Antigravity 不支持 `c`） |
 | d / l / s / p | 删除 / Codex 官方登录 / 显式启动 / 客户端代理（官方 / Antigravity 桌面版） |
@@ -71,10 +70,6 @@ Codex 与 Claude 按 `n` 首先显示“官方账号 / 自定义 API”二选一
 左栏宽度允许时，名称后补充地址主机名，官方账号显示邮箱或“未登录”；空间不足就省略或截断次要信息，不折行。高亮未登录的 Codex 官方账号时，右栏和底栏明确提示 `l` 登录；Claude 官方账号提示在终端运行 `claude /login`（桌面版登录不共享给命令行）；Antigravity 官方账号提示在桌面版或终端运行 `agy` 登录（桌面版与 `agy` CLI 共用凭据），不显示 `l` 的登录入口。
 
 新增 Codex 官方账号保存后直接询问是否立即登录。确认框显示换令牌使用的实际代理，以及空官方代理的地区限制提示；按 `p` 就地编辑官方代理，F2 保存并留在确认框，Enter 保存代理并继续登录，编辑时 Esc 放弃该次代理修改。确认框中 y / Enter 登录，n / Esc 稍后。取消登录不撤销已保存的账号或代理，稍后可高亮账号按 `l` 继续。Claude 官方账号保存后只提示由 Claude 客户端完成登录。
-
-环境页显示来源、分支、Profile、启用 Agent、已安装版本与版本要求，以及 Skill、全局指令和 Codex 禁用配置的具体变更。正文自动换行，↑↓ / j k 逐行滚动，PgUp/PgDn 翻页，Home/End 到首尾。`R` / `r` 刷新，`a` 查看当前计划的应用确认，`y` 应用，`n` / Esc 取消；确认后若来源、安装版本或本机内容变化，旧计划会被拒绝，刷新后需要再次确认。`d` 显示逐项诊断与修复命令，Esc / q 返回账号页。未配置完整时按页面命令设置来源与 Profile，再刷新。
-
-环境操作在后台运行，显示真实阶段、当前批次计数和持续更新的等待时间；耗时的外部命令不显示估算百分比。运行中可滚动和打开帮助，完成前暂不切换页面或退出。Ctrl+C 请求任务完成后恢复终端并退出，避免中断文件事务。应用结束自动读取最新状态；失败保留环境页及完整原因，可刷新或诊断。该页不提供 lock、vendor、自更新、迁移和卸载入口。
 
 `use`、`edit`、`rm` 缺少目标及 `add` 缺少参数时，终端下统一打开全屏界面并提示相应按键；`add` 未指定类型时先显示类型选择，已指定类型则直接打开对应表单，`edit <配置>` 不带字段时定位该配置并打开表单。非终端下缺参数仍报用法错误。启动按 1 / Enter 选择 CLI，Windows/macOS 可按 2 启动桌面版，Linux 不显示桌面版。客户端启动成功后退出 TUI，CLI 使用子进程退出码；失败回到界面显示错误。
 

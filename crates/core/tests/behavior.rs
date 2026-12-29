@@ -1936,3 +1936,18 @@ fn switching_codex_accounts_automatically_unbinds_account_scoped_history() {
         .unwrap()
         .contains("account_scoped"));
 }
+
+#[test]
+fn switching_modes_keeps_user_skill_settings_and_comments() {
+    let (_dir, store) = fixture();
+    let path = store.roots.codex.join("config.toml");
+    let block = "# example note\n[[skills.config]]\nname = \"example-skill\"\nenabled = false\n";
+    fs::write(&path, format!("model = \"example\"\n\n{block}")).unwrap();
+    let mut session = Session::open(store).unwrap();
+    custom(&mut session);
+    assert!(fs::read_to_string(&path).unwrap().contains(block));
+    official(&mut session);
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains(block), "{text}");
+    text.parse::<toml_edit::DocumentMut>().unwrap();
+}
